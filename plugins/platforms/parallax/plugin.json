@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "parallax",
+  "name": "Parallax",
+  "short_label": "Parallax",
+  "category": "api",
+  "category_label": "API 与扩展",
+  "description": "网页对话免费额度平台插件（无 API / 无独立 App）",
+  "version": "1.0.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "sso.delegate",
+    "browser.bridge"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": false,
+  "recommended": false,
+  "is_free_gateway_plugin": true,
+  "builtin_pool": "parallax"
+}

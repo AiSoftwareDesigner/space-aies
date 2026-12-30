@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "chatgpt",
+  "name": "ChatGPT / Codex",
+  "short_label": "ChatGPT / Codex",
+  "category": "cli",
+  "category_label": "桌面与 CLI",
+  "description": "Codex CLI 与桌面端会话池、冷却轮换与热切换调度",
+  "version": "1.9.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "sso.delegate",
+    "quota.probe",
+    "client.switch",
+    "gateway.route"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": true,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "chatgpt"
+}

@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "id": "google-web",
+  "name": "Google AI Mode",
+  "short_label": "Google AI Mode",
+  "category": "web",
+  "category_label": "Web 桥接",
+  "description": "网页端 :8798 Google AI Mode MCP 桥接池与并发通道管理",
+  "version": "1.8.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "sso.delegate",
+    "browser.bridge",
+    "mcp.bind"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": false,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "google-web"
+}

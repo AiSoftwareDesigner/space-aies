@@ -81,6 +81,9 @@ LEDGER_NAME_RE = {
 }
 
 
+_HOST_NET_CACHE: dict[str, Any] = {"ts": 0.0, "root": "", "ts_ip": "", "mesh_brief": {"mesh_provider": "tailscale", "mesh_label": "Tailscale", "mesh_ip": ""}}
+
+
 def read_host_metrics(root: Path) -> dict[str, Any]:
     load = [0.0, 0.0, 0.0]
     try:
@@ -109,31 +112,41 @@ def read_host_metrics(root: Path) -> dict[str, Any]:
     du_app = shutil.disk_usage(root if root.exists() else "/")
     clash_up = False
     try:
-        with socket.create_connection(("127.0.0.1", 7890), timeout=0.4):
+        with socket.create_connection(("127.0.0.1", 7890), timeout=0.08):
             clash_up = True
     except OSError:
         clash_up = False
 
-    ts_ip = ""
-    try:
-        r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=1.5)
-        if r.returncode == 0 and r.stdout.strip():
-            ts_ip = r.stdout.strip().splitlines()[0]
-    except Exception:
-        pass
+    now_m = time.monotonic()
+    root_s = str(root)
+    if _HOST_NET_CACHE["root"] == root_s and (now_m - float(_HOST_NET_CACHE["ts"])) < 60.0:
+        ts_ip = str(_HOST_NET_CACHE["ts_ip"])
+        mesh_brief = dict(_HOST_NET_CACHE["mesh_brief"])
+    else:
+        ts_ip = ""
+        try:
+            r = subprocess.run(["tailscale", "ip", "-4"], capture_output=True, text=True, timeout=1.5)
+            if r.returncode == 0 and r.stdout.strip():
+                ts_ip = r.stdout.strip().splitlines()[0]
+        except Exception:
+            pass
 
-    mesh_brief = {"mesh_provider": "tailscale", "mesh_label": "Tailscale", "mesh_ip": ts_ip}
-    try:
-        import network_helper as _nh
-        mb = _nh.read_active_mesh_brief(root)
-        if isinstance(mb, dict) and mb.get("mesh_label"):
-            mesh_brief = {
-                "mesh_provider": str(mb.get("mesh_provider") or "tailscale"),
-                "mesh_label": str(mb.get("mesh_label") or "Tailscale"),
-                "mesh_ip": str(mb.get("mesh_ip") or ts_ip),
-            }
-    except Exception:
-        pass
+        mesh_brief = {"mesh_provider": "tailscale", "mesh_label": "Tailscale", "mesh_ip": ts_ip}
+        try:
+            import network_helper as _nh
+            mb = _nh.read_active_mesh_brief(root)
+            if isinstance(mb, dict) and mb.get("mesh_label"):
+                mesh_brief = {
+                    "mesh_provider": str(mb.get("mesh_provider") or "tailscale"),
+                    "mesh_label": str(mb.get("mesh_label") or "Tailscale"),
+                    "mesh_ip": str(mb.get("mesh_ip") or ts_ip),
+                }
+        except Exception:
+            pass
+        _HOST_NET_CACHE["ts"] = now_m
+        _HOST_NET_CACHE["root"] = root_s
+        _HOST_NET_CACHE["ts_ip"] = ts_ip
+        _HOST_NET_CACHE["mesh_brief"] = dict(mesh_brief)
 
     return {
         "hostname": socket.gethostname(),

@@ -1,0 +1,31 @@
+{
+  "schema_version": 2,
+  "id": "aistudio",
+  "name": "Google AI Studio",
+  "short_label": "AI Studio",
+  "category": "api",
+  "category_label": "API 与扩展",
+  "description": "Google 官方免费 API，支持固化 Gmail 提取密钥并接入 :8048 / :8046 网关",
+  "version": "1.4.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "sso.delegate",
+    "api.key",
+    "gateway.route"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": true,
+  "recommended": true,
+  "is_free_gateway_plugin": true,
+  "builtin_pool": "aistudio"
+}

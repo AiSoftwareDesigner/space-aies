@@ -46,8 +46,12 @@ export default function RecoveryQueueBanner({
     : '';
   const holderEmailExtra =
     holder?.email && holder?.account && holder.email !== holder.account ? ` (${holder.email})` : '';
+  const holderDisp = holder?.display || ':98';
+  const activeCount = Number(hq?.active_count || (holder ? 1 : 0));
+  const maxSlots = Number(hq?.max_slots || 1);
+  const waitReason = String(hq?.wait_reason || '');
   const holderPhaseText = holder?.preempting
-    ? '正在让出 :98...'
+    ? `正在让出 ${holderDisp}...`
     : PHASE_LABELS[holder?.handoff_phase] || holder?.handoff_phase || '运行中';
 
   return (
@@ -56,7 +60,7 @@ export default function RecoveryQueueBanner({
         <div className="flex flex-wrap items-center gap-2 text-amber-200 font-medium">
           <Clock className="h-3.5 w-3.5 text-amber-400 animate-spin shrink-0" />
           <span>
-            {selfLabel || job?.handoff_account || job?.account || job?.handoff_email || '当前任务'} 正在排队等待 :98
+            {selfLabel || job?.handoff_account || job?.account || job?.handoff_email || '当前任务'} 正在排队等待{waitReason === 'profile_busy' ? '同账号配置目录释放' : `空闲虚拟桌面（${activeCount}/${maxSlots}）`}
             {myPos ? `（第 ${myPos} / 共 ${Math.max(queue.length, myPos)} 位` : ''}
             {myWaitSec > 0 ? `${myPos ? ' · ' : '（'}已等 ${fmtSec(myWaitSec)}` : ''}
             {myPos || myWaitSec > 0 ? '）' : ''}
@@ -77,7 +81,7 @@ export default function RecoveryQueueBanner({
               title="将当前任务提至队首，并让前方占用者安全让出 :98 画面退回排队"
             >
               <Zap className="h-3 w-3" />
-              {isAlreadyPreemptingMe ? '正在插队接管...' : '直接插队（立即接管 :98）'}
+              {isAlreadyPreemptingMe ? '正在插队接管...' : '直接插队（立即接管）'}
             </ActionBtn>
           )}
           <ActionBtn
@@ -86,7 +90,7 @@ export default function RecoveryQueueBanner({
             title="实时预览当前 :98 桌面画面，查看前方任务正在处理什么"
           >
             {previewOpen ? <EyeOff className="h-3 w-3" /> : <Eye className="h-3 w-3" />}
-            {previewOpen ? '收起 :98 画面' : '看一眼 :98 画面'}
+            {previewOpen ? '收起 {holderDisp} 画面' : '看一眼 {holderDisp} 画面'}
           </ActionBtn>
           {holderDomEl && (
             <ActionBtn
@@ -103,7 +107,7 @@ export default function RecoveryQueueBanner({
               variant="warning"
               loading={preemptBusy}
               onClick={() => onPreempt(job.job_id, 'cancel_holder')}
-              title="直接强制取消前方正在占用 :98 的任务（不再退回排队）并立即接管"
+              title="直接强制取消前方正在占用 {holderDisp} 的任务（不再退回排队）并立即接管"
             >
               <StopCircle className="h-3 w-3" />
               强制结束前方
@@ -121,7 +125,7 @@ export default function RecoveryQueueBanner({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="rounded border border-amber-400/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-amber-200">
-                  前方正在占用 :98
+                  前方正在占用 {holderDisp}
                 </span>
                 <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-[10px] text-slate-300">
                   {holder.job_kind_label || '桌面接管'}

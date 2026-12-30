@@ -6,6 +6,7 @@ import asyncio
 import base64
 import collections
 import fcntl
+import functools
 import hashlib
 import hmac
 import http.client
@@ -14,6 +15,7 @@ import io
 import json
 import os
 import re
+import secrets
 import shlex
 import signal
 import shutil
@@ -51,6 +53,10 @@ if _SHARED_BOTS_DIR not in sys.path:
     sys.path.insert(0, _SHARED_BOTS_DIR)
 import google_sso_vault as gsv  # noqa: E402
 import free_platform_plugins as fpp  # noqa: E402
+try:
+    import platform_plugins as _platform_plugins  # noqa: E402
+except Exception:
+    _platform_plugins = None  # type: ignore
 
 FREE_GATEWAY_POOLS: tuple[str, ...] = (
     "aistudio",
@@ -271,20 +277,34 @@ def sort_channel_bindings(bindings: dict[str, Any]) -> dict[str, Any]:
     return {k: bindings[k] for k in sorted(bindings.keys(), key=channel_binding_sort_key)}
 
 
-def compact_conv_url(url: Any, max_len: int = 512) -> str:
-    """Keep short conversation URLs verbatim while stripping 40KB+ search prompt query strings from UI JSON."""
-    raw = str(url or "").strip()
-    if not raw or len(raw) <= max_len:
-        return raw
+@functools.lru_cache(maxsize=1024)
+def _compact_conv_url_cached(raw: str, max_len: int) -> str:
     try:
         sp = urllib.parse.urlsplit(raw)
         if sp.query:
             kept_pairs: list[tuple[str, str]] = []
-            for k, v in urllib.parse.parse_qsl(sp.query, keep_blank_values=True):
-                if k.lower() in ("q", "query", "prompt", "text") and len(v) > 64:
+            for seg in sp.query.split("&")[:32]:
+                if not seg:
+                    continue
+                if "=" in seg:
+                    rk, rv = seg.split("=", 1)
+                else:
+                    rk, rv = seg, ""
+                k = urllib.parse.unquote_plus(rk[:128])
+                if len(rv) > 512:
+                    cut = rv[:512]
+                    pct = cut.rfind("%")
+                    if pct >= 0 and len(cut) - pct < 3:
+                        cut = cut[:pct]
+                    v = urllib.parse.unquote_plus(cut)
+                    v_trunc = True
+                else:
+                    v = urllib.parse.unquote_plus(rv)
+                    v_trunc = False
+                if k.lower() in ("q", "query", "prompt", "text") and (len(v) > 64 or v_trunc):
                     kept_pairs.append((k, v[:64] + "..."))
                 else:
-                    kept_pairs.append((k, v[:120] + ("..." if len(v) > 120 else "")))
+                    kept_pairs.append((k, v[:120] + ("..." if (len(v) > 120 or v_trunc) else "")))
             rebuilt = urllib.parse.urlunsplit((
                 sp.scheme, sp.netloc, sp.path,
                 urllib.parse.urlencode(kept_pairs, doseq=True), sp.fragment,
@@ -295,6 +315,14 @@ def compact_conv_url(url: Any, max_len: int = 512) -> str:
     except Exception:
         pass
     return raw[: max_len - 3] + "..."
+
+
+def compact_conv_url(url: Any, max_len: int = 512) -> str:
+    """Keep short conversation URLs verbatim while stripping 40KB+ search prompt query strings from UI JSON."""
+    raw = str(url or "").strip()
+    if not raw or len(raw) <= max_len:
+        return raw
+    return _compact_conv_url_cached(raw, int(max_len))
 
 
 def enrich_channel_bindings(
@@ -7831,6 +7859,12 @@ async def agent_chat(
 
 
 def get_visible_pool_order(root: Path) -> tuple[str, ...]:
+    if _platform_plugins is not None:
+        try:
+            installed_all = set(_platform_plugins.get_installed_platform_ids(root))
+            return tuple(p for p in POOL_ORDER if p in installed_all)
+        except Exception:
+            pass
     installed_free = set(fpp.get_installed_free_pools(root))
     return tuple(p for p in POOL_ORDER if (p not in FREE_GATEWAY_POOLS or p in installed_free))
 
@@ -7841,9 +7875,12 @@ def get_active_google_onboard_pools(root: Path) -> tuple[str, ...]:
 
 
 def list_all_pools(root: Path, summary_only: bool = False) -> list[dict[str, Any]]:
-    out = []
+    visible = list(get_visible_pool_order(root))
+    if not visible:
+        return []
     shared_apps = _cached_inspect_all_local_apps().get("apps") or {}
-    for pool in get_visible_pool_order(root):
+
+    def _build_one(pool: str) -> dict[str, Any]:
         detail = read_pool_detail(
             root,
             pool,
@@ -7853,7 +7890,7 @@ def list_all_pools(root: Path, summary_only: bool = False) -> list[dict[str, Any
             lite=summary_only,
             apps_snap={} if pool in WEB_BRIDGE_META else shared_apps,
         )
-        out.append({
+        return {
             "pool": detail["pool"],
             "label": detail["label"],
             "kind": detail["kind"],
@@ -7869,8 +7906,18 @@ def list_all_pools(root: Path, summary_only: bool = False) -> list[dict[str, Any
                 "bridge_avail": detail.get("extra", {}).get("bridge_health", {}).get("available_accounts_count"),
                 "social_runtime": detail.get("extra", {}).get("social_runtime"),
             },
-        })
-    return out
+        }
+
+    workers = min(6, max(1, len(visible)))
+    if workers <= 1:
+        return [_build_one(p) for p in visible]
+    results: dict[str, dict[str, Any]] = {}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=workers, thread_name_prefix="pool-sum") as ex:
+        fut_map = {ex.submit(_build_one, p): p for p in visible}
+        for fut in concurrent.futures.as_completed(fut_map):
+            p = fut_map[fut]
+            results[p] = fut.result()
+    return [results[p] for p in visible if p in results]
 
 
 async def _run_pool_cli(root: Path, pool: str, args: list[str], timeout: float = 25.0) -> tuple[int, str]:
@@ -8707,6 +8754,7 @@ class _ReloginManager:
                 while True:
                     held_x98_ticket = None
                     if use_recovery_handoff:
+                        _relogin_rkey = str(_pool_profile_dir(root, pool, account).resolve())
                         ticket = enqueue_recovery_handoff(
                             job_id=job_id,
                             job_kind="relogin",
@@ -8717,6 +8765,7 @@ class _ReloginManager:
                             on_cancel=lambda p=pool, jid=job_id: cancel_relogin_job(p, jid),
                             requeued=requeued_attempt,
                             isolate_x98=(not str(root).startswith(tempfile.gettempdir())),
+                            resource_key=_relogin_rkey,
                         )
                         announced_wait = False
                         while not try_claim_recovery_handoff(ticket):
@@ -8726,13 +8775,13 @@ class _ReloginManager:
                                     job["handoff_required"] = True
                                     job["handoff_phase"] = "queued"
                                     job["handoff_target"] = "recovery"
-                                    job["handoff_display"] = RECOVERY_DISPLAY
+                                    job["handoff_display"] = ""
                                     if requeued_attempt:
-                                        job["handoff_reason"] = f"⏸ {account} 已让出 :98 给插队任务，正在排队等待重新弹出..."
-                                        job["log_lines"].append(f"[relogin] ⏸ 已让出 :98 给插队任务，{account} 已退回排队等待下一轮...")
+                                        job["handoff_reason"] = f"⏸ {account} 已让出虚拟桌面给插队任务，正在排队等待重新弹出..."
+                                        job["log_lines"].append(f"[relogin] ⏸ 已让出虚拟桌面给插队任务，{account} 已退回排队等待下一轮...")
                                     else:
-                                        job["handoff_reason"] = f"⏳ {account} 正排队等待前方 :98 操作完成，完成后将立即开始..."
-                                        job["log_lines"].append("[relogin] ⏳ 前方另一任务正在使用 :98 交互桌面，本任务已自动排队，完成后立即开始...")
+                                        job["handoff_reason"] = f"⏳ {account} 正在排队等待空闲虚拟桌面（或同账号释放），完成后立即开始..."
+                                        job["log_lines"].append("[relogin] ⏳ 正在排队等待独立虚拟桌面或同账号锁释放，完成后立即开始...")
                             with self._lock:
                                 cancelled_q = job.get("status") == "cancelled"
                             if cancelled_q:
@@ -8740,17 +8789,23 @@ class _ReloginManager:
                                 return
                             await asyncio.sleep(0.3)
                         held_x98_ticket = ticket
+                        assigned_disp = str(ticket.get("display") or RECOVERY_DISPLAY)
+                        assigned_target = str(ticket.get("target") or "recovery")
                         with self._lock:
                             if job.get("handoff_phase") == "queued":
                                 job["handoff_phase"] = ""
                                 job["handoff_required"] = False
                                 job["handoff_reason"] = ""
+                            job["handoff_display"] = assigned_disp
+                            job["handoff_target"] = assigned_target
                         try:
-                            await asyncio.to_thread(ensure_recovery_display)
-                            env["DISPLAY"] = RECOVERY_DISPLAY
+                            if assigned_disp == RECOVERY_DISPLAY:
+                                await asyncio.to_thread(ensure_recovery_display)
+                            env["DISPLAY"] = assigned_disp
+                            env["AIGROUPCHAT_HANDOFF_TARGET"] = assigned_target
                             env.pop("XAUTHORITY", None)
                         except Exception:
-                            env.setdefault("DISPLAY", ":0")
+                            env.setdefault("DISPLAY", assigned_disp)
 
                     matched_manual = False
                     chrome_noise_count = 0
@@ -8826,16 +8881,18 @@ class _ReloginManager:
                                             reason=resumed_rs,
                                         )
                                     continue
-                                handoff_m = re.search(r"\[HANDOFF_REQUIRED\]\s+target=([a-z0-9_]+)\s+display=([^\s]+)\s+reason=(.+)$", text)
+                                handoff_m = re.search(r"\[HANDOFF_REQUIRED\]\s+target=([a-zA-Z0-9_:-]+)\s+display=([^\s]+)\s+reason=(.+)$", text)
                                 if handoff_m:
                                     reason_h = handoff_m.group(3).strip()[:160]
                                     _h_now = int(time.time())
+                                    _eff_tgt_h = str(held_x98_ticket.get("target") or handoff_m.group(1)) if held_x98_ticket is not None else handoff_m.group(1)
+                                    _eff_dsp_h = str(held_x98_ticket.get("display") or handoff_m.group(2)) if held_x98_ticket is not None else handoff_m.group(2)
                                     with self._lock:
                                         job["handoff_required"] = True
                                         job["handoff_phase"] = "waiting_human"
                                         job["had_handoff"] = True
-                                        job["handoff_target"] = handoff_m.group(1)
-                                        job["handoff_display"] = handoff_m.group(2)
+                                        job["handoff_target"] = _eff_tgt_h
+                                        job["handoff_display"] = _eff_dsp_h
                                         job["handoff_reason"] = reason_h
                                         job["handoff_started_at"] = _h_now
                                         job["handoff_timeout_sec"] = DEFAULT_HANDOFF_COUNTDOWN_SEC
@@ -8858,8 +8915,8 @@ class _ReloginManager:
                                         job["handoff_required"] = True
                                         job["handoff_phase"] = "waiting_human"
                                         job["had_handoff"] = True
-                                        job["handoff_target"] = "recovery"
-                                        job["handoff_display"] = RECOVERY_DISPLAY
+                                        job["handoff_target"] = str(held_x98_ticket.get("target") or "recovery") if held_x98_ticket is not None else "recovery"
+                                        job["handoff_display"] = str(held_x98_ticket.get("display") or RECOVERY_DISPLAY) if held_x98_ticket is not None else RECOVERY_DISPLAY
                                         if not job["handoff_reason"]:
                                             job["handoff_reason"] = job.get("error_title") or "请在下方画面中完成最后一步验证"
                                     if err_meta["error_code"]:
@@ -16258,6 +16315,35 @@ AUTOMA_WORKFLOW_FILENAME = "google-qr-herosms-recovery.automa.json"
 RECOVERY_DISPLAY = ":98"
 RECOVERY_XVFB_UNIT = "agui-recovery-xvfb"
 REMOTE_DESKTOP_TARGETS = {"recovery", "display0", "emulator"}
+INTERACTIVE_DISPLAY_MIN = 220
+INTERACTIVE_DISPLAY_MAX = 235
+DEFAULT_INTERACTIVE_MAX_SLOTS = max(1, min(16, int(os.environ.get("AGUI_MAX_INTERACTIVE_DISPLAYS", "8") or "8")))
+VDESK_TARGET_RE = re.compile(r"^vdesk:(\d{2,4}):([a-f0-9]{8,32})$")
+
+
+def _display_num(display: str) -> int | None:
+    s = str(display or "").strip()
+    if not s.startswith(":"):
+        return None
+    head = s[1:].split(".", 1)[0]
+    return int(head) if head.isdigit() else None
+
+
+def _is_bare_xvfb_display(display: str) -> bool:
+    s = str(display or "").strip()
+    return bool(s and s != ":0" and s.startswith(":"))
+
+
+def _is_protected_interactive_display(display: str) -> bool:
+    s = str(display or "").strip()
+    if s == RECOVERY_DISPLAY:
+        return True
+    num = _display_num(s)
+    return num is not None and INTERACTIVE_DISPLAY_MIN <= num <= INTERACTIVE_DISPLAY_MAX
+
+
+def _is_vdesk_target(target: str) -> bool:
+    return bool(VDESK_TARGET_RE.match(str(target or "").strip().lower()))
 
 
 def _normalize_remote_target(target: str) -> str:
@@ -16265,6 +16351,11 @@ def _normalize_remote_target(target: str) -> str:
     low = raw.lower()
     if low in REMOTE_DESKTOP_TARGETS:
         return low
+    vm = VDESK_TARGET_RE.match(low)
+    if vm:
+        return f"vdesk:{int(vm.group(1))}:{vm.group(2)}"
+    if low.startswith("vdesk:"):
+        raise ValueError(f"Invalid virtual desktop lease target: {target}")
     if low.startswith("emulator:"):
         sid = re.sub(r"[^a-zA-Z0-9_-]+", "_", raw.split(":", 1)[1].strip().lower()).strip("_-")
         if sid:
@@ -16299,12 +16390,12 @@ _X11_CAPTURE_LOCK = threading.Lock()
 _X11_CAPTURE_LOCKS: dict[str, threading.Lock] = {}
 
 
-def _get_x11_capture_lock(display: str) -> threading.Lock:
+def _get_x11_capture_lock(display: str) -> threading.RLock:
     d = str(display or RECOVERY_DISPLAY)
     with _X11_CAPTURE_LOCK:
         lk = _X11_CAPTURE_LOCKS.get(d)
         if lk is None:
-            lk = threading.Lock()
+            lk = threading.RLock()
             _X11_CAPTURE_LOCKS[d] = lk
         return lk
 
@@ -16933,7 +17024,8 @@ def qr_downgrade_launch(
 # ---------------------------------------------------------------------------
 # Interactive Remote Desktop Viewer (Xvfb :98 / Display :0 / Android Emulator)
 # ---------------------------------------------------------------------------
-_X11_INPUT_LOCK = threading.Lock()
+_X11_INPUT_LOCK = threading.RLock()
+_X11_ENV_MUTEX = threading.Lock()
 _X11_MSS_CACHE: dict[str, Any] = {}
 _X11_DISP_CACHE: dict[str, Any] = {}
 _X11_IME_CACHE: dict[str, tuple[float, str]] = {}
@@ -16972,29 +17064,34 @@ def _get_mss_instance(display: str):
     if sct is not None:
         return sct
     env_map = _x11_env(display)
-    old_xauth = os.environ.get("XAUTHORITY")
-    try:
-        if "XAUTHORITY" in env_map:
-            os.environ["XAUTHORITY"] = env_map["XAUTHORITY"]
-        else:
-            os.environ.pop("XAUTHORITY", None)
-        sct = mss.MSS(display=display)
-        _X11_MSS_CACHE[display] = sct
-        return sct
-    finally:
-        if old_xauth is not None:
-            os.environ["XAUTHORITY"] = old_xauth
-        else:
-            os.environ.pop("XAUTHORITY", None)
+    with _X11_ENV_MUTEX:
+        sct = _X11_MSS_CACHE.get(display)
+        if sct is not None:
+            return sct
+        old_xauth = os.environ.get("XAUTHORITY")
+        try:
+            if "XAUTHORITY" in env_map:
+                os.environ["XAUTHORITY"] = env_map["XAUTHORITY"]
+            else:
+                os.environ.pop("XAUTHORITY", None)
+            sct = mss.MSS(display=display)
+            _X11_MSS_CACHE[display] = sct
+            return sct
+        finally:
+            if old_xauth is not None:
+                os.environ["XAUTHORITY"] = old_xauth
+            else:
+                os.environ.pop("XAUTHORITY", None)
 
 
 def _drop_mss_instance(display: str) -> None:
-    sct = _X11_MSS_CACHE.pop(display, None)
-    if sct is not None:
-        try:
-            sct.close()
-        except Exception:
-            pass
+    with _get_x11_capture_lock(display):
+        sct = _X11_MSS_CACHE.pop(display, None)
+        if sct is not None:
+            try:
+                sct.close()
+            except Exception:
+                pass
 
 
 def _get_xlib_display(display: str):
@@ -17004,29 +17101,34 @@ def _get_xlib_display(display: str):
     if disp is not None:
         return disp
     env_map = _x11_env(display)
-    old_xauth = os.environ.get("XAUTHORITY")
-    try:
-        if "XAUTHORITY" in env_map:
-            os.environ["XAUTHORITY"] = env_map["XAUTHORITY"]
-        else:
-            os.environ.pop("XAUTHORITY", None)
-        disp = xdisplay.Display(display)
-        _X11_DISP_CACHE[display] = disp
-        return disp
-    finally:
-        if old_xauth is not None:
-            os.environ["XAUTHORITY"] = old_xauth
-        else:
-            os.environ.pop("XAUTHORITY", None)
+    with _X11_ENV_MUTEX:
+        disp = _X11_DISP_CACHE.get(display)
+        if disp is not None:
+            return disp
+        old_xauth = os.environ.get("XAUTHORITY")
+        try:
+            if "XAUTHORITY" in env_map:
+                os.environ["XAUTHORITY"] = env_map["XAUTHORITY"]
+            else:
+                os.environ.pop("XAUTHORITY", None)
+            disp = xdisplay.Display(display)
+            _X11_DISP_CACHE[display] = disp
+            return disp
+        finally:
+            if old_xauth is not None:
+                os.environ["XAUTHORITY"] = old_xauth
+            else:
+                os.environ.pop("XAUTHORITY", None)
 
 
 def _drop_xlib_display(display: str) -> None:
-    disp = _X11_DISP_CACHE.pop(display, None)
-    if disp is not None:
-        try:
-            disp.close()
-        except Exception:
-            pass
+    with _X11_INPUT_LOCK:
+        disp = _X11_DISP_CACHE.pop(display, None)
+        if disp is not None:
+            try:
+                disp.close()
+            except Exception:
+                pass
 
 
 def ensure_recovery_display() -> dict[str, Any]:
@@ -17065,6 +17167,96 @@ def ensure_recovery_display() -> dict[str, Any]:
             return {"ok": True, "display": RECOVERY_DISPLAY, "started_new": True}
         time.sleep(0.1)
     raise RuntimeError("虚拟交互桌面 Xvfb :98 启动超时")
+
+
+def _cleanup_stale_x11_socket(display: str) -> bool:
+    """Return True if display socket is free (cleaning dead lock/socket owned by nonexistent PID)."""
+    num = _display_num(display)
+    if num is None:
+        return False
+    sock_path = Path(f"/tmp/.X11-unix/X{num}")
+    lock_path = Path(f"/tmp/.X{num}-lock")
+    if lock_path.exists():
+        try:
+            pid_s = lock_path.read_text(encoding="utf-8", errors="ignore").strip()
+            if pid_s.isdigit() and Path(f"/proc/{pid_s}").exists():
+                return False
+            lock_path.unlink(missing_ok=True)
+            sock_path.unlink(missing_ok=True)
+        except OSError:
+            return False
+    if sock_path.exists():
+        return False
+    return True
+
+
+def _clear_display_caches(display: str) -> None:
+    disp = str(display or "").strip()
+    if not disp:
+        return
+    _drop_mss_instance(disp)
+    _drop_xlib_display(disp)
+    _X11_WIN_INFO_CACHE.pop(disp, None)
+    for k in [kk for kk in list(_X11_FRAME_MICRO_CACHE.keys()) if isinstance(kk, tuple) and kk and kk[0] == disp]:
+        _X11_FRAME_MICRO_CACHE.pop(k, None)
+
+
+def _ensure_xvfb_display(display: str, geom: str = "1440x900x24") -> tuple[bool, subprocess.Popen[Any] | None]:
+    disp = str(display or "").strip()
+    if not _is_bare_xvfb_display(disp):
+        raise ValueError(f"Invalid virtual Xvfb display: {display}")
+    if _x11_socket_ready(disp):
+        return False, None
+    xvfb_bin = shutil.which("Xvfb") or "/usr/bin/Xvfb"
+    if not Path(xvfb_bin).is_file():
+        raise RuntimeError(f"服务器未安装 Xvfb，无法创建独立虚拟桌面 {disp}")
+    _cleanup_stale_x11_socket(disp)
+    proc = subprocess.Popen(
+        [xvfb_bin, disp, "-screen", "0", geom, "-nolisten", "tcp"],
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        start_new_session=True,
+    )
+    for _ in range(30):
+        if proc.poll() is not None:
+            break
+        if _x11_socket_ready(disp):
+            return True, proc
+        time.sleep(0.1)
+    try:
+        if proc.poll() is None:
+            proc.terminate()
+            proc.wait(timeout=1.0)
+    except Exception:
+        pass
+    raise RuntimeError(f"独立虚拟桌面 Xvfb {disp} 启动超时")
+
+
+def _teardown_xvfb_display(display: str, proc: subprocess.Popen[Any] | None) -> None:
+    disp = str(display or "").strip()
+    _clear_display_caches(disp)
+    if proc is not None:
+        try:
+            if proc.poll() is None:
+                import signal as _sig
+                try:
+                    os.killpg(proc.pid, _sig.SIGTERM)
+                except Exception:
+                    proc.terminate()
+                try:
+                    proc.wait(timeout=1.5)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(proc.pid, _sig.SIGKILL)
+                    except Exception:
+                        proc.kill()
+                    try:
+                        proc.wait(timeout=1.0)
+                    except Exception:
+                        pass
+        except Exception:
+            pass
+    _cleanup_stale_x11_socket(disp)
 
 
 _X11_IGNORED_WINDOW_TITLES = {"@!0,0;BDHF", "tool_tips", "Menu", "ibus-xim", "ibus-x11", "Chromium clipboard"}
@@ -17178,6 +17370,10 @@ def _list_x11_windows(display: str) -> list[dict[str, str]]:
 
 
 _ANDROID_INFO_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
+_EMULATOR_TARGETS_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
+_PHONE_TARGETS_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
+_X11_WIN_INFO_CACHE: dict[str, tuple[float, list[dict[str, str]], dict[str, str]]] = {}
+_X11_FRAME_MICRO_CACHE: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
 
 
 def _spawn_detached_desktop_browser(cmd: list[str], env: dict[str, str], *, detached: bool = True) -> subprocess.Popen[Any]:
@@ -17216,7 +17412,16 @@ def remote_desktop_info(root: Path, *, target: str = "recovery") -> dict[str, An
                 emu_serial = s_ser
             except Exception:
                 emu_serial = ""
-    phone_targets = scrcpy_bridge.list_active_phone_targets(root)
+    phone_ttl = 3.0 if t.startswith("phone:") else 10.0
+    if not _PHONE_TARGETS_CACHE["ts"] or (now_m - float(_PHONE_TARGETS_CACHE["ts"])) >= phone_ttl:
+        _PHONE_TARGETS_CACHE["data"] = scrcpy_bridge.list_active_phone_targets(root)
+        _PHONE_TARGETS_CACHE["ts"] = now_m
+    phone_targets = _PHONE_TARGETS_CACHE["data"]
+    emu_ttl = 4.0 if t.startswith("emulator:") else 12.0
+    if not _EMULATOR_TARGETS_CACHE["ts"] or (now_m - float(_EMULATOR_TARGETS_CACHE["ts"])) >= emu_ttl:
+        _EMULATOR_TARGETS_CACHE["data"] = social_mobile.list_active_emulator_targets(root)
+        _EMULATOR_TARGETS_CACHE["ts"] = now_m
+    emu_targets_list = _EMULATOR_TARGETS_CACHE["data"]
     phone_online = False
     phone_serial = ""
     phone_stream_backend = ""
@@ -17238,21 +17443,65 @@ def remote_desktop_info(root: Path, *, target: str = "recovery") -> dict[str, An
             bot_desktop_meta = bot_desktop_engine.remote_target_info(t)
         except Exception as exc:
             bot_desktop_meta = {"ok": False, "target": t, "error": str(exc), "windows": [], "active_window": {"id": "", "title": ""}}
-    disp = RECOVERY_DISPLAY if t == "recovery" else (":0" if t == "display0" else "")
+    vdesk_owner: dict[str, Any] | None = None
+    vdesk_error = ""
+    lease_expired = False
+    if t.startswith("vdesk:"):
+        try:
+            disp, vdesk_owner = _resolve_x11_target_display(t, require_active_lease=True)
+        except Exception as exc:
+            disp = ""
+            vdesk_error = str(exc)
+            lease_expired = True
+    else:
+        disp = RECOVERY_DISPLAY if t == "recovery" else (":0" if t == "display0" else "")
     if bot_desktop_meta is not None:
         wins = bot_desktop_meta.get("windows") or []
         active = bot_desktop_meta.get("active_window") or {"id": "", "title": ""}
+    elif disp:
+        win_cached = _X11_WIN_INFO_CACHE.get(disp)
+        if win_cached and (now_m - win_cached[0]) < 1.4:
+            wins, active = win_cached[1], win_cached[2]
+        else:
+            wins = _list_x11_windows(disp)
+            active = _x11_active_window(disp)
+            _X11_WIN_INFO_CACHE[disp] = (now_m, wins, active)
     else:
-        wins = _list_x11_windows(disp) if disp else []
-        active = _x11_active_window(disp) if disp else {"id": "", "title": ""}
+        wins, active = [], {"id": "", "title": ""}
+    if lease_expired:
+        return {
+            "ok": False,
+            "target": t,
+            "display": "",
+            "lease_expired": True,
+            "error": vdesk_error,
+            "vdesk_owner": None,
+            "vdesk_targets": list_active_vdesk_targets(),
+            "recovery_display_ready": _x11_socket_ready(RECOVERY_DISPLAY),
+            "display0_ready": _x11_socket_ready(":0"),
+            "emulator_online": emu_online,
+            "emulator_serial": emu_serial,
+            "emulator_targets": emu_targets_list,
+            "phone_targets": phone_targets,
+            "phone_online": phone_online,
+            "phone_serial": phone_serial,
+            "phone_stream_backend": phone_stream_backend,
+            "bot_desktop": bot_desktop_meta,
+            "windows": [],
+            "active_window": {"id": "", "title": ""},
+            "ime_engine": "",
+        }
     return {
         "ok": True,
         "target": t,
+        "display": disp,
+        "vdesk_owner": vdesk_owner,
+        "vdesk_targets": list_active_vdesk_targets(),
         "recovery_display_ready": _x11_socket_ready(RECOVERY_DISPLAY),
         "display0_ready": _x11_socket_ready(":0"),
         "emulator_online": emu_online,
         "emulator_serial": emu_serial,
-        "emulator_targets": social_mobile.list_active_emulator_targets(root),
+        "emulator_targets": emu_targets_list,
         "phone_targets": phone_targets,
         "phone_online": phone_online,
         "phone_serial": phone_serial,
@@ -17270,6 +17519,8 @@ def _grab_x11_jpeg(
     quality: int = 68,
     scale: float = 1.0,
     prev_hash: str = "",
+    target_name_override: str = "",
+    vdesk_owner: dict[str, Any] | None = None,
 ) -> dict[str, Any]:
     if display == RECOVERY_DISPLAY and not _x11_socket_ready(display):
         ensure_recovery_display()
@@ -17278,7 +17529,17 @@ def _grab_x11_jpeg(
 
     q = max(35, min(int(quality), 92))
     sc = max(0.5, min(float(scale or 1.0), 1.0))
-    target_name = "recovery" if display == RECOVERY_DISPLAY else "display0"
+    target_name = target_name_override or (
+        "recovery" if display == RECOVERY_DISPLAY else ("display0" if display == ":0" else f"display:{display}")
+    )
+    micro_key = (display, q, int(round(sc * 100)))
+    now_m = time.monotonic()
+    cached_f = _X11_FRAME_MICRO_CACHE.get(micro_key)
+    if cached_f is not None and (now_m - cached_f[0]) < 0.028:
+        cf = cached_f[1]
+        if prev_hash and cf.get("raw_hash") == prev_hash:
+            return {**cf, "unchanged": True, "jpeg": b""}
+        return dict(cf)
 
     shot = None
     with _get_x11_capture_lock(display):
@@ -17319,6 +17580,8 @@ def _grab_x11_jpeg(
             "device_width": orig_w,
             "device_height": orig_h,
             "target": target_name,
+            "display": display,
+            "vdesk_owner": vdesk_owner,
         }
 
     try:
@@ -17344,7 +17607,7 @@ def _grab_x11_jpeg(
         img.save(buf, format="JPEG", quality=q, optimize=False)
         jpeg_bytes = buf.getvalue()
 
-    return {
+    res_frame = {
         "unchanged": False,
         "raw_hash": state_hash,
         "jpeg": jpeg_bytes,
@@ -17353,7 +17616,11 @@ def _grab_x11_jpeg(
         "device_width": orig_w,
         "device_height": orig_h,
         "target": target_name,
+        "display": display,
+        "vdesk_owner": vdesk_owner,
     }
+    _X11_FRAME_MICRO_CACHE[micro_key] = (time.monotonic(), res_frame)
+    return res_frame
 
 
 def _grab_emulator_jpeg(
@@ -17465,9 +17732,19 @@ def capture_remote_frame(
 ) -> dict[str, Any]:
     t = _normalize_remote_target(target)
     if t == "recovery":
-        return _grab_x11_jpeg(RECOVERY_DISPLAY, quality=quality, scale=scale, prev_hash=prev_hash)
+        return _grab_x11_jpeg(RECOVERY_DISPLAY, quality=quality, scale=scale, prev_hash=prev_hash, target_name_override="recovery")
     if t == "display0":
-        return _grab_x11_jpeg(":0", quality=quality, scale=scale, prev_hash=prev_hash)
+        return _grab_x11_jpeg(":0", quality=quality, scale=scale, prev_hash=prev_hash, target_name_override="display0")
+    if t.startswith("vdesk:"):
+        disp, owner_meta = _resolve_x11_target_display(t, require_active_lease=True)
+        return _grab_x11_jpeg(
+            disp,
+            quality=quality,
+            scale=scale,
+            prev_hash=prev_hash,
+            target_name_override=t,
+            vdesk_owner=owner_meta,
+        )
     if t.startswith("phone:"):
         return scrcpy_bridge.capture_phone_frame(root, t, quality=quality, scale=scale, prev_hash=prev_hash)
     if t.startswith("bot:"):
@@ -17625,6 +17902,35 @@ def _xtest_pointer(display: str, ev_type: str, x: int, y: int, *, button: int = 
                         xtest.fake_input(d, X.ButtonRelease, btn)
                     d.sync()
                     return True
+                # Focus & raise client window BEFORE ButtonPress so bare Xvfb (:98) delivers click to focused window
+                if ev_type in ("mousedown", "click", "dblclick") and str(display) != ":0":
+                    try:
+                        d.sync()
+                        qp = root_win.query_pointer()
+                        top_child = getattr(qp, "child", None) if qp else None
+                        if top_child and top_child != X.NONE:
+                            try:
+                                top_child.raise_window()
+                            except Exception:
+                                pass
+                            target_win = top_child
+                            cur_w = top_child
+                            for _ in range(4):
+                                sub_qp = cur_w.query_pointer()
+                                sub_c = getattr(sub_qp, "child", None) if sub_qp else None
+                                if not sub_c or sub_c == X.NONE:
+                                    break
+                                attrs = sub_c.get_attributes()
+                                if getattr(attrs, "map_state", 0) == X.IsViewable and getattr(attrs, "win_class", 1) == X.InputOutput:
+                                    target_win = sub_c
+                                cur_w = sub_c
+                            try:
+                                target_win.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+                            except Exception:
+                                pass
+                            d.sync()
+                    except Exception:
+                        pass
                 btn = 3 if ev_type == "rightclick" else max(1, min(int(button), 5))
                 if ev_type == "mousedown":
                     xtest.fake_input(d, X.ButtonPress, btn)
@@ -17637,14 +17943,6 @@ def _xtest_pointer(display: str, ev_type: str, x: int, y: int, *, button: int = 
                 else:
                     xtest.fake_input(d, X.ButtonPress, btn)
                     xtest.fake_input(d, X.ButtonRelease, btn)
-                if ev_type in ("click", "dblclick", "mouseup") and str(display) != ":0":
-                    try:
-                        qp = root_win.query_pointer()
-                        if qp and getattr(qp, "child", None) and qp.child != X.NONE:
-                            qp.child.raise_window()
-                            qp.child.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
-                    except Exception:
-                        pass
                 d.sync()
                 return True
             except Exception:
@@ -17738,8 +18036,13 @@ def dispatch_remote_input(root: Path, target: str, event: dict[str, Any]) -> dic
             return res_t
         return {"ok": True, "target": t, "action": "ignored"}
 
-    # X11 target (:98 recovery or :0)
-    display = RECOVERY_DISPLAY if t == "recovery" else ":0"
+    # X11 target (:98 recovery, :0 display0, or lease-bound vdesk:<num>:<token>)
+    display, _vdesk_owner = _resolve_x11_target_display(t, require_active_lease=True)
+    if ev_type != "mousemove":
+        for _mk in [kk for kk in list(_X11_FRAME_MICRO_CACHE.keys()) if isinstance(kk, tuple) and kk and kk[0] == display]:
+            _X11_FRAME_MICRO_CACHE.pop(_mk, None)
+        if ev_type in ("focus_window", "mousedown", "mouseup", "click", "dblclick"):
+            _X11_WIN_INFO_CACHE.pop(display, None)
     if not _x11_socket_ready(display):
         if t == "recovery":
             ensure_recovery_display()
@@ -17778,8 +18081,6 @@ def dispatch_remote_input(root: Path, target: str, event: dict[str, Any]) -> dic
         btn_int = int(event.get("button") or 1)
         dy_delta = float(event.get("delta_y") or 0)
         if _xtest_pointer(display, ev_type, x, y, button=btn_int, delta_y=dy_delta):
-            if ev_type in ("click", "dblclick"):
-                _focus_window_under_pointer()
             return {"ok": True, "target": t, "action": ev_type, "x": x, "y": y, "fast": "xtest"}
         if ev_type == "mousemove":
             rc, out = _run_xd(["mousemove", str(x), str(y)])
@@ -17811,7 +18112,7 @@ def dispatch_remote_input(root: Path, target: str, event: dict[str, Any]) -> dic
         return _x_err_wrap(rc, out, {"ok": rc == 0, "target": t, "action": "drag", "output": out})
 
     def _ensure_x11_window_focused() -> None:
-        if display != RECOVERY_DISPLAY or not xdotool:
+        if not _is_bare_xvfb_display(display) or not xdotool:
             return
         try:
             aw = _x11_active_window(display)
@@ -17901,10 +18202,10 @@ def dispatch_remote_input(root: Path, target: str, event: dict[str, Any]) -> dic
             ok_focus = cp.returncode == 0
             out_msg = (cp.stdout or cp.stderr or "").strip()
         if xdotool:
-            wid_arg = str(int(wid, 16)) if display == RECOVERY_DISPLAY else wid
+            wid_arg = str(int(wid, 16)) if _is_bare_xvfb_display(display) else wid
             _run_xd(["windowmap", wid_arg])
             _run_xd(["windowraise", wid_arg])
-            if display == RECOVERY_DISPLAY:
+            if _is_bare_xvfb_display(display):
                 rc_f, out_f = _run_xd(["windowfocus", "--sync", wid_arg])
                 rc_a, out_a = rc_f, out_f
             else:
@@ -18330,7 +18631,7 @@ def _focus_pid_x11_window(
                 if is_main or time.time() >= deadline:
                     subprocess.run([xd, "windowmap", wid], env=env, capture_output=True, timeout=1.5)
                     subprocess.run([xd, "windowraise", wid], env=env, capture_output=True, timeout=1.5)
-                    if display == RECOVERY_DISPLAY:
+                    if _is_bare_xvfb_display(display):
                         subprocess.run([xd, "windowfocus", "--sync", wid], env=env, capture_output=True, timeout=2.0)
                     else:
                         rc_a = subprocess.run([xd, "windowactivate", "--sync", wid], env=env, capture_output=True, timeout=2.0).returncode
@@ -18724,16 +19025,23 @@ def open_pool_account_on_desktop(root: Path, pool: str, acct: str, payload: dict
         }
 
     body = payload if isinstance(payload, dict) else {}
-    target = str(body.get("target") or "recovery").strip().lower()
-    if target not in ("recovery", "display0"):
-        target = "recovery"
-    display = RECOVERY_DISPLAY if target == "recovery" else ":0"
-    if target == "recovery":
-        ensure_recovery_display()
-    elif not _x11_socket_ready(":0"):
-        ensure_recovery_display()
-        target = "recovery"
-        display = RECOVERY_DISPLAY
+    raw_target = str(body.get("target") or "recovery").strip()
+    if raw_target.lower().startswith("vdesk:"):
+        target = _normalize_remote_target(raw_target)
+        display, _ = _resolve_x11_target_display(target, require_active_lease=True)
+        if not _x11_socket_ready(display):
+            raise RuntimeError(f"独立虚拟桌面 {display} 未运行（拒绝回退至 :98）")
+    else:
+        target = raw_target.lower()
+        if target not in ("recovery", "display0"):
+            target = "recovery"
+        display = RECOVERY_DISPLAY if target == "recovery" else ":0"
+        if target == "recovery":
+            ensure_recovery_display()
+        elif not _x11_socket_ready(":0"):
+            ensure_recovery_display()
+            target = "recovery"
+            display = RECOVERY_DISPLAY
 
     cfg = load_json(root / "bots" / pool / "config.json", {"accounts": []})
     cfg_row = next((a for a in (cfg.get("accounts") or []) if isinstance(a, dict) and a.get("name") == acct), None) or {}
@@ -19068,16 +19376,23 @@ def open_email_on_desktop(root: Path, payload: dict[str, Any] | None = None) -> 
     if not slug or not ACCT_NAME_RE.match(slug):
         slug = re.sub(r"[^a-zA-Z0-9._-]+", "_", canon.split("@", 1)[0])[:48] or "email"
 
-    target = str(body.get("target") or "recovery").strip().lower()
-    if target not in ("recovery", "display0"):
-        target = "recovery"
-    display = RECOVERY_DISPLAY if target == "recovery" else ":0"
-    if target == "recovery":
-        ensure_recovery_display()
-    elif not _x11_socket_ready(":0"):
-        ensure_recovery_display()
-        target = "recovery"
-        display = RECOVERY_DISPLAY
+    raw_target = str(body.get("target") or "recovery").strip()
+    if raw_target.lower().startswith("vdesk:"):
+        target = _normalize_remote_target(raw_target)
+        display, _ = _resolve_x11_target_display(target, require_active_lease=True)
+        if not _x11_socket_ready(display):
+            raise RuntimeError(f"独立虚拟桌面 {display} 未运行（拒绝回退至 :98）")
+    else:
+        target = raw_target.lower()
+        if target not in ("recovery", "display0"):
+            target = "recovery"
+        display = RECOVERY_DISPLAY if target == "recovery" else ":0"
+        if target == "recovery":
+            ensure_recovery_display()
+        elif not _x11_socket_ready(":0"):
+            ensure_recovery_display()
+            target = "recovery"
+            display = RECOVERY_DISPLAY
 
     v_rec = rec.get("vault") or {}
     cred = rec.get("cred") or {}
@@ -20437,11 +20752,65 @@ _RECOVERY_DISPLAY_HANDOFF_LOCK = threading.Lock()
 _COORD_LOCK = threading.Lock()
 _COORD_COND = threading.Condition(_COORD_LOCK)
 _COORD_SEQ = 0
-_COORD_HOLDER: dict[str, Any] | None = None
+_COORD_MAX_SLOTS: int = DEFAULT_INTERACTIVE_MAX_SLOTS
+_COORD_HOLDERS: dict[str, dict[str, Any]] = {}
+_ACTIVE_VDESK_LEASES: dict[str, dict[str, Any]] = {}
+_COORD_HOLDER: dict[str, Any] | None = None  # backward-compat alias for primary holder
 _COORD_WAITERS: list[dict[str, Any]] = []
 _COORD_PREEMPT_INTENTS: dict[str, int] = {}
 _STASHED_X98_WIDS: list[str] = []
 _X98_WIN_CACHE: dict[str, Any] = {"ts": 0.0, "windows": []}
+
+
+def _public_lease_owner(lease: dict[str, Any]) -> dict[str, Any]:
+    now = time.time()
+    acq = float(lease.get("acquired_at") or now)
+    return {
+        "target": str(lease.get("target") or ""),
+        "display": str(lease.get("display") or ""),
+        "ticket_id": str(lease.get("ticket_id") or ""),
+        "job_id": str(lease.get("job_id") or ""),
+        "job_kind": str(lease.get("job_kind") or "other"),
+        "job_kind_label": str(lease.get("job_kind_label") or _JOB_KIND_LABELS.get(str(lease.get("job_kind") or "other"), "桌面接管任务")),
+        "pool": str(lease.get("pool") or ""),
+        "account": str(lease.get("account") or ""),
+        "email": str(lease.get("email") or ""),
+        "reason": str(lease.get("reason") or ""),
+        "handoff_phase": str(lease.get("handoff_phase") or ""),
+        "acquired_at": int(acq),
+        "held_sec": max(0, int(now - acq)),
+    }
+
+
+def list_active_vdesk_targets() -> list[dict[str, Any]]:
+    with _COORD_LOCK:
+        items = [
+            _public_lease_owner(lv)
+            for lv in _ACTIVE_VDESK_LEASES.values()
+            if not lv.get("revoked")
+        ]
+    items.sort(key=lambda x: (_display_num(x["display"]) or 0, x["acquired_at"]))
+    return items
+
+
+def _resolve_x11_target_display(target: str, *, require_active_lease: bool = True) -> tuple[str, dict[str, Any] | None]:
+    t = _normalize_remote_target(target)
+    if t == "recovery":
+        return RECOVERY_DISPLAY, None
+    if t == "display0":
+        return ":0", None
+    vm = VDESK_TARGET_RE.match(t)
+    if vm:
+        disp = f":{int(vm.group(1))}"
+        tok = vm.group(2)
+        with _COORD_LOCK:
+            lease = _ACTIVE_VDESK_LEASES.get(disp)
+            if require_active_lease:
+                if not lease or lease.get("revoked") or str(lease.get("lease_token") or "") != tok:
+                    raise RuntimeError("虚拟桌面会话已结束或令牌不匹配，已拦截跨任务串台")
+            owner = _public_lease_owner(lease) if lease and not lease.get("revoked") else None
+        return disp, owner
+    raise ValueError(f"Unsupported X11 target: {target}")
 
 _JOB_KIND_LABELS: dict[str, str] = {
     "import_sealed_gmails": "导入固化 Gmail",
@@ -20477,12 +20846,17 @@ def _terminate_proc_group(proc: Any) -> None:
 
 
 class HandoffSlotContext:
-    """Handle yielded by acquire_recovery_handoff_slot supporting preemption & metadata updates."""
+    """Handle yielded by acquire_recovery_handoff_slot supporting isolated vdesk lease, preemption & metadata updates."""
 
     def __init__(self, ticket: dict[str, Any]) -> None:
         self.ticket = ticket
         self.ticket_id = str(ticket["ticket_id"])
         self.preempt_event: threading.Event = ticket["preempt_event"]
+        self.display: str = str(ticket.get("display") or RECOVERY_DISPLAY)
+        self.target: str = str(ticket.get("target") or "recovery")
+        self.lease_token: str = str(ticket.get("lease_token") or "")
+        self.resource_key: str = str(ticket.get("resource_key") or "")
+        self.ephemeral: bool = bool(ticket.get("ephemeral"))
 
     def set_on_preempt(self, cb: Any) -> None:
         update_recovery_handoff_holder(ticket_id=self.ticket_id, on_preempt=cb)
@@ -20548,21 +20922,43 @@ def _restore_stashed_x98_windows(wids: list[str]) -> None:
         _X98_WIN_CACHE["windows"] = []
 
 
-def reset_recovery_handoff_coordinator() -> None:
-    global _COORD_HOLDER
+def reset_recovery_handoff_coordinator(*, max_slots: int | None = None) -> None:
+    global _COORD_HOLDER, _COORD_MAX_SLOTS
     to_restore: list[str] = []
+    to_teardown: list[tuple[str, Any]] = []
     with _COORD_LOCK:
+        for disp, lease in list(_ACTIVE_VDESK_LEASES.items()):
+            lease["revoked"] = True
+            if lease.get("ephemeral"):
+                to_teardown.append((disp, lease.get("xvfb_proc")))
+        _ACTIVE_VDESK_LEASES.clear()
+        _COORD_HOLDERS.clear()
         _COORD_HOLDER = None
         _COORD_WAITERS.clear()
         _COORD_PREEMPT_INTENTS.clear()
+        if max_slots is not None:
+            _COORD_MAX_SLOTS = max(1, min(16, int(max_slots)))
+        else:
+            _COORD_MAX_SLOTS = DEFAULT_INTERACTIVE_MAX_SLOTS
         if _STASHED_X98_WIDS:
             to_restore = list(_STASHED_X98_WIDS)
             _STASHED_X98_WIDS.clear()
         _X98_WIN_CACHE["ts"] = 0.0
         _X98_WIN_CACHE["windows"] = []
         _COORD_COND.notify_all()
+    for disp, proc in to_teardown:
+        _teardown_xvfb_display(disp, proc)
     if to_restore:
         _restore_stashed_x98_windows(to_restore)
+
+
+def _sync_primary_holder_locked() -> None:
+    global _COORD_HOLDER
+    if not _COORD_HOLDERS:
+        _COORD_HOLDER = None
+        return
+    oldest = min(_COORD_HOLDERS.values(), key=lambda h: float(h.get("acquired_at") or 0.0))
+    _COORD_HOLDER = oldest
 
 
 def enqueue_recovery_handoff(
@@ -20577,10 +20973,13 @@ def enqueue_recovery_handoff(
     on_cancel: Any = None,
     requeued: bool = False,
     isolate_x98: bool = False,
+    resource_key: str = "",
+    prefer_shared_x98: bool = False,
 ) -> dict[str, Any]:
     global _COORD_SEQ
     jid = str(job_id or "").strip() or f"anon-{uuid.uuid4().hex[:8]}"
     kind = str(job_kind or "other").strip() or "other"
+    rkey = str(resource_key or "").strip()
     with _COORD_LOCK:
         _COORD_SEQ += 1
         seq = _COORD_SEQ
@@ -20608,6 +21007,12 @@ def enqueue_recovery_handoff(
             "on_preempt": None,
             "on_cancel": on_cancel,
             "isolate_x98": bool(isolate_x98),
+            "resource_key": rkey,
+            "prefer_shared_x98": bool(prefer_shared_x98),
+            "display": "",
+            "target": "",
+            "lease_token": "",
+            "ephemeral": False,
         }
         _COORD_WAITERS.append(ticket)
         _COORD_WAITERS.sort(key=lambda w: (int(w["priority"]), int(w["seq"])))
@@ -20615,25 +21020,120 @@ def enqueue_recovery_handoff(
         return ticket
 
 
+def _waiter_is_eligible_locked(w: dict[str, Any]) -> bool:
+    if len(_COORD_HOLDERS) >= _COORD_MAX_SLOTS:
+        return False
+    rkey = str(w.get("resource_key") or "").strip()
+    if rkey:
+        for h in _COORD_HOLDERS.values():
+            if str(h.get("resource_key") or "").strip() == rkey:
+                return False
+    if _COORD_MAX_SLOTS == 1 or w.get("prefer_shared_x98"):
+        for h in _COORD_HOLDERS.values():
+            if h.get("display") == RECOVERY_DISPLAY:
+                return False
+    return True
+
+
+def _pick_free_vdesk_display_locked() -> str | None:
+    for d in range(INTERACTIVE_DISPLAY_MIN, INTERACTIVE_DISPLAY_MAX + 1):
+        disp = f":{d}"
+        if disp in _ACTIVE_VDESK_LEASES:
+            continue
+        if not _cleanup_stale_x11_socket(disp):
+            continue
+        return disp
+    return None
+
+
 def try_claim_recovery_handoff(ticket: dict[str, Any]) -> bool:
-    global _COORD_HOLDER
     tid = ticket["ticket_id"]
     want_isolate = False
+    use_ephemeral = False
+    reserved_disp = ""
+    lease_tok = ""
+    lease_obj: dict[str, Any] | None = None
+
     with _COORD_LOCK:
-        if _COORD_HOLDER is not None:
+        if not _waiter_is_eligible_locked(ticket):
             return False
-        if not _COORD_WAITERS or _COORD_WAITERS[0]["ticket_id"] != tid:
+        first_eligible = next((w for w in _COORD_WAITERS if _waiter_is_eligible_locked(w)), None)
+        if first_eligible is None or first_eligible["ticket_id"] != tid:
             return False
-        _COORD_WAITERS.pop(0)
-        ticket["acquired_at"] = time.time()
+
+        use_ephemeral = (_COORD_MAX_SLOTS > 1 and not ticket.get("prefer_shared_x98"))
+        if use_ephemeral:
+            picked = _pick_free_vdesk_display_locked()
+            if not picked:
+                return False
+            reserved_disp = picked
+            lease_tok = secrets.token_hex(6)
+            target_id = f"vdesk:{_display_num(reserved_disp)}:{lease_tok}"
+        else:
+            reserved_disp = RECOVERY_DISPLAY
+            lease_tok = ""
+            target_id = "recovery"
+            want_isolate = bool(ticket.get("isolate_x98"))
+
+        _COORD_WAITERS[:] = [w for w in _COORD_WAITERS if w["ticket_id"] != tid]
+        now_ts = time.time()
+        ticket["acquired_at"] = now_ts
         ticket["handoff_phase"] = "starting"
         ticket["preempt_event"].clear()
         ticket["preempt_by_job_id"] = ""
         ticket["preempt_by_label"] = ""
-        want_isolate = bool(ticket.get("isolate_x98"))
-        _COORD_HOLDER = ticket
+        ticket["display"] = reserved_disp
+        ticket["target"] = target_id
+        ticket["lease_token"] = lease_tok
+        ticket["ephemeral"] = use_ephemeral
+        _COORD_HOLDERS[tid] = ticket
+        _sync_primary_holder_locked()
+
+        if use_ephemeral:
+            lease_obj = {
+                "ticket_id": tid,
+                "job_id": ticket["job_id"],
+                "job_kind": ticket["job_kind"],
+                "job_kind_label": ticket["job_kind_label"],
+                "pool": ticket["pool"],
+                "account": ticket["account"],
+                "email": ticket["email"],
+                "reason": ticket["reason"],
+                "handoff_phase": ticket["handoff_phase"],
+                "resource_key": ticket["resource_key"],
+                "display": reserved_disp,
+                "target": target_id,
+                "lease_token": lease_tok,
+                "acquired_at": now_ts,
+                "ephemeral": True,
+                "xvfb_proc": None,
+                "revoked": False,
+            }
+            _ACTIVE_VDESK_LEASES[reserved_disp] = lease_obj
         _COORD_COND.notify_all()
-    if want_isolate:
+
+    if use_ephemeral and lease_obj is not None:
+        try:
+            _started, xvfb_proc = _ensure_xvfb_display(reserved_disp, geom="1440x900x24")
+            with _COORD_LOCK:
+                if not lease_obj.get("revoked") and _ACTIVE_VDESK_LEASES.get(reserved_disp) is lease_obj:
+                    lease_obj["xvfb_proc"] = xvfb_proc
+                    ticket["xvfb_proc"] = xvfb_proc
+                else:
+                    _teardown_xvfb_display(reserved_disp, xvfb_proc)
+                    return False
+        except Exception:
+            with _COORD_LOCK:
+                lease_obj["revoked"] = True
+                if _ACTIVE_VDESK_LEASES.get(reserved_disp) is lease_obj:
+                    _ACTIVE_VDESK_LEASES.pop(reserved_disp, None)
+                _COORD_HOLDERS.pop(tid, None)
+                _sync_primary_holder_locked()
+                _COORD_WAITERS.append(ticket)
+                _COORD_WAITERS.sort(key=lambda w: (int(w["priority"]), int(w["seq"])))
+                _COORD_COND.notify_all()
+            raise
+    elif want_isolate:
         _stash_preexisting_x98_windows()
     return True
 
@@ -20646,17 +21146,28 @@ def cancel_recovery_handoff_waiter(ticket: dict[str, Any]) -> None:
 
 
 def release_recovery_handoff(ticket: dict[str, Any]) -> None:
-    global _COORD_HOLDER
     tid = ticket["ticket_id"]
     to_restore: list[str] = []
+    teardown_disp = ""
+    teardown_proc = None
     with _COORD_LOCK:
-        if _COORD_HOLDER is not None and _COORD_HOLDER["ticket_id"] == tid:
-            _COORD_HOLDER = None
+        holder = _COORD_HOLDERS.pop(tid, None)
+        _sync_primary_holder_locked()
         _COORD_WAITERS[:] = [w for w in _COORD_WAITERS if w["ticket_id"] != tid]
-        if _COORD_HOLDER is None and not _COORD_WAITERS and _STASHED_X98_WIDS:
+        src = holder or ticket
+        disp = str(src.get("display") or "")
+        if disp and disp in _ACTIVE_VDESK_LEASES and _ACTIVE_VDESK_LEASES[disp].get("ticket_id") == tid:
+            lease = _ACTIVE_VDESK_LEASES.pop(disp)
+            lease["revoked"] = True
+            if lease.get("ephemeral"):
+                teardown_disp = disp
+                teardown_proc = lease.get("xvfb_proc")
+        if not any(h.get("display") == RECOVERY_DISPLAY for h in _COORD_HOLDERS.values()) and not _COORD_WAITERS and _STASHED_X98_WIDS:
             to_restore = list(_STASHED_X98_WIDS)
             _STASHED_X98_WIDS.clear()
         _COORD_COND.notify_all()
+    if teardown_disp:
+        _teardown_xvfb_display(teardown_disp, teardown_proc)
     if to_restore:
         _restore_stashed_x98_windows(to_restore)
 
@@ -20677,12 +21188,14 @@ def update_recovery_handoff_holder(
     tid = str(ticket_id or "").strip()
     with _COORD_LOCK:
         target = None
-        if _COORD_HOLDER is not None and (
-            (tid and _COORD_HOLDER["ticket_id"] == tid)
-            or (not tid and jid and _COORD_HOLDER["job_id"] == jid)
-        ):
-            target = _COORD_HOLDER
-        elif tid or jid:
+        if tid and tid in _COORD_HOLDERS:
+            target = _COORD_HOLDERS[tid]
+        elif not tid and jid:
+            for h in _COORD_HOLDERS.values():
+                if h["job_id"] == jid:
+                    target = h
+                    break
+        if target is None and (tid or jid):
             for w in _COORD_WAITERS:
                 if (tid and w["ticket_id"] == tid) or (not tid and jid and w["job_id"] == jid):
                     target = w
@@ -20703,6 +21216,14 @@ def update_recovery_handoff_holder(
             target["on_preempt"] = on_preempt
         if on_cancel is not None:
             target["on_cancel"] = on_cancel
+        disp = str(target.get("display") or "")
+        if disp and disp in _ACTIVE_VDESK_LEASES and _ACTIVE_VDESK_LEASES[disp].get("ticket_id") == target["ticket_id"]:
+            lv = _ACTIVE_VDESK_LEASES[disp]
+            lv["handoff_phase"] = target["handoff_phase"]
+            lv["reason"] = target["reason"]
+            lv["account"] = target["account"]
+            lv["email"] = target["email"]
+            lv["pool"] = target["pool"]
 
 
 def _cached_x98_windows(*, force: bool = False) -> list[dict[str, str]]:
@@ -20722,6 +21243,29 @@ def _cached_x98_windows(*, force: bool = False) -> list[dict[str, str]]:
     return list(_X98_WIN_CACHE["windows"])
 
 
+def _holder_to_snap(h: dict[str, Any], now: float) -> dict[str, Any]:
+    return {
+        "ticket_id": h["ticket_id"],
+        "job_id": h["job_id"],
+        "job_kind": h["job_kind"],
+        "job_kind_label": h["job_kind_label"],
+        "pool": h["pool"],
+        "account": h["account"],
+        "email": h["email"],
+        "reason": h["reason"],
+        "handoff_phase": h["handoff_phase"],
+        "display": str(h.get("display") or RECOVERY_DISPLAY),
+        "target": str(h.get("target") or "recovery"),
+        "resource_key": str(h.get("resource_key") or ""),
+        "acquired_at": int(h["acquired_at"] or 0),
+        "held_sec": max(0, int(now - float(h["acquired_at"] or now))),
+        "preempting": h["preempt_event"].is_set(),
+        "preempt_by_job_id": h.get("preempt_by_job_id") or "",
+        "preempt_by_label": h.get("preempt_by_label") or "",
+        "requeued_count": int(h.get("requeued_count") or 0),
+    }
+
+
 def get_recovery_handoff_snapshot(
     *,
     for_job_id: str = "",
@@ -20730,29 +21274,31 @@ def get_recovery_handoff_snapshot(
 ) -> dict[str, Any]:
     jid = str(for_job_id or "").strip()
     now = time.time()
+    wait_reason = ""
     with _COORD_LOCK:
+        all_holders = sorted(_COORD_HOLDERS.values(), key=lambda h: float(h.get("acquired_at") or 0.0))
+        holders_snap = [_holder_to_snap(h, now) for h in all_holders]
         holder_snap = None
-        if _COORD_HOLDER is not None:
-            h = _COORD_HOLDER
-            holder_snap = {
-                "ticket_id": h["ticket_id"],
-                "job_id": h["job_id"],
-                "job_kind": h["job_kind"],
-                "job_kind_label": h["job_kind_label"],
-                "pool": h["pool"],
-                "account": h["account"],
-                "email": h["email"],
-                "reason": h["reason"],
-                "handoff_phase": h["handoff_phase"],
-                "acquired_at": int(h["acquired_at"] or 0),
-                "held_sec": max(0, int(now - float(h["acquired_at"] or now))),
-                "preempting": h["preempt_event"].is_set(),
-                "preempt_by_job_id": h.get("preempt_by_job_id") or "",
-                "preempt_by_label": h.get("preempt_by_label") or "",
-                "requeued_count": int(h.get("requeued_count") or 0),
-            }
+        if jid:
+            my_w = next((w for w in _COORD_WAITERS if w["job_id"] == jid), None)
+            if my_w is not None:
+                my_rkey = str(my_w.get("resource_key") or "").strip()
+                if my_rkey:
+                    blocker = next((hs for hs in holders_snap if hs.get("resource_key") == my_rkey), None)
+                    if blocker is not None:
+                        holder_snap = blocker
+                        wait_reason = "profile_busy"
+                if holder_snap is None and len(holders_snap) >= _COORD_MAX_SLOTS:
+                    wait_reason = "pool_full"
+            else:
+                my_h = next((hs for hs in holders_snap if hs["job_id"] == jid), None)
+                if my_h is not None:
+                    holder_snap = my_h
+        if holder_snap is None and holders_snap:
+            holder_snap = holders_snap[0]
+
         queue_snap: list[dict[str, Any]] = []
-        my_pos: int | None = 0 if (holder_snap and jid and holder_snap["job_id"] == jid) else None
+        my_pos: int | None = 0 if (jid and any(hs["job_id"] == jid for hs in holders_snap)) else None
         for idx, w in enumerate(_COORD_WAITERS, 1):
             if jid and w["job_id"] == jid and my_pos is None:
                 my_pos = idx
@@ -20766,17 +21312,24 @@ def get_recovery_handoff_snapshot(
                 "account": w["account"],
                 "email": w["email"],
                 "reason": w["reason"],
+                "resource_key": str(w.get("resource_key") or ""),
                 "enqueued_at": int(w["enqueued_at"] or 0),
                 "wait_sec": max(0, int(now - float(w["enqueued_at"] or now))),
                 "priority": int(w["priority"]),
                 "is_priority": int(w["priority"]) < 100,
                 "requeued_count": int(w.get("requeued_count") or 0),
             })
+        active_cnt = len(_COORD_HOLDERS)
+        max_slots = _COORD_MAX_SLOTS
     wins: list[dict[str, str]] = []
-    if include_x98_windows and (force_windows or holder_snap is not None or len(queue_snap) > 0):
+    if include_x98_windows and (force_windows or any(hs["display"] == RECOVERY_DISPLAY for hs in holders_snap) or len(queue_snap) > 0):
         wins = _cached_x98_windows(force=force_windows)
     return {
         "holder": holder_snap,
+        "holders": holders_snap,
+        "active_count": active_cnt,
+        "max_slots": max_slots,
+        "wait_reason": wait_reason,
         "queue": queue_snap,
         "queue_length": len(queue_snap),
         "my_position": my_pos,
@@ -20785,7 +21338,7 @@ def get_recovery_handoff_snapshot(
 
 
 def preempt_recovery_handoff(job_id: str = "", mode: str = "preempt") -> dict[str, Any]:
-    """Promote a queued :98 handoff job and optionally preempt or cancel the current :98 holder."""
+    """Promote a queued handoff job and optionally preempt or cancel the blocking holder."""
     jid = str(job_id or "").strip()
     m = str(mode or "preempt").strip().lower()
     if m not in ("preempt", "promote", "cancel_holder"):
@@ -20802,13 +21355,13 @@ def preempt_recovery_handoff(job_id: str = "", mode: str = "preempt") -> dict[st
     holder_info: dict[str, Any] | None = None
 
     with _COORD_LOCK:
-        if jid and _COORD_HOLDER is not None and _COORD_HOLDER["job_id"] == jid and m != "cancel_holder":
+        if jid and any(h["job_id"] == jid for h in _COORD_HOLDERS.values()) and m != "cancel_holder":
             already_active = True
         else:
+            found_w = None
             if jid:
                 min_pri = min((int(w["priority"]) for w in _COORD_WAITERS), default=100)
                 new_pri = min(min_pri - 1, -1)
-                found_w = None
                 for w in _COORD_WAITERS:
                     if w["job_id"] == jid:
                         w["priority"] = new_pri
@@ -20819,14 +21372,27 @@ def preempt_recovery_handoff(job_id: str = "", mode: str = "preempt") -> dict[st
                     _COORD_WAITERS.sort(key=lambda w: (int(w["priority"]), int(w["seq"])))
                 else:
                     _COORD_PREEMPT_INTENTS[jid] = new_pri
-            if _COORD_HOLDER is not None:
-                h = _COORD_HOLDER
+            if _COORD_HOLDERS:
+                target_h = None
+                if found_w is not None:
+                    w_rkey = str(found_w.get("resource_key") or "").strip()
+                    if w_rkey:
+                        target_h = next(
+                            (h for h in _COORD_HOLDERS.values() if str(h.get("resource_key") or "").strip() == w_rkey),
+                            None,
+                        )
+                if target_h is None:
+                    ordered = sorted(_COORD_HOLDERS.values(), key=lambda h: float(h.get("acquired_at") or 0.0))
+                    target_h = next((h for h in ordered if str(h.get("handoff_phase") or "") != "saving"), ordered[0])
+                h = target_h
                 holder_info = {
                     "job_id": h["job_id"],
                     "job_kind": h["job_kind"],
                     "pool": h["pool"],
                     "account": h["account"],
                     "email": h["email"],
+                    "display": str(h.get("display") or RECOVERY_DISPLAY),
+                    "target": str(h.get("target") or "recovery"),
                     "handoff_phase": h["handoff_phase"],
                 }
                 if m == "cancel_holder":
@@ -20839,11 +21405,7 @@ def preempt_recovery_handoff(job_id: str = "", mode: str = "preempt") -> dict[st
                     if str(h.get("handoff_phase") or "") == "saving":
                         holder_saving = True
                     else:
-                        tgt_label = ""
-                        for w in _COORD_WAITERS:
-                            if w["job_id"] == jid:
-                                tgt_label = w.get("account") or w.get("email") or jid
-                                break
+                        tgt_label = (found_w.get("account") or found_w.get("email") or jid) if found_w else jid
                         h["preempt_by_job_id"] = jid
                         h["preempt_by_label"] = tgt_label
                         h["preempt_event"].set()
@@ -20894,8 +21456,10 @@ def acquire_recovery_handoff_slot(
     on_cancel: Any = None,
     requeued: bool = False,
     isolate_x98: bool = False,
+    resource_key: str = "",
+    prefer_shared_x98: bool = False,
 ):
-    """Serialize physical ownership of shared :98 interactive desktop with visibility & priority preemption."""
+    """Acquire an isolated virtual desktop lease (:220..:235) with per-profile resource_key mutual exclusion."""
     ticket = enqueue_recovery_handoff(
         job_id=job_id,
         job_kind=job_kind,
@@ -20907,6 +21471,8 @@ def acquire_recovery_handoff_slot(
         on_cancel=on_cancel,
         requeued=requeued,
         isolate_x98=isolate_x98,
+        resource_key=resource_key,
+        prefer_shared_x98=prefer_shared_x98,
     )
     acquired = try_claim_recovery_handoff(ticket)
     if not acquired:
@@ -20926,14 +21492,13 @@ def acquire_recovery_handoff_slot(
             rem = dl - time.time()
             if rem <= 0:
                 cancel_recovery_handoff_waiter(ticket)
-                raise RuntimeError("等待 :98 交互桌面空闲超时")
+                raise RuntimeError("等待虚拟交互桌面空闲超时")
             with _COORD_COND:
                 _COORD_COND.wait(timeout=min(0.35, rem))
     try:
         yield HandoffSlotContext(ticket)
     finally:
         release_recovery_handoff(ticket)
-
 
 def _run_pool_slot_oauth_login(
     root: Path,
@@ -20971,9 +21536,11 @@ def _run_pool_slot_oauth_login(
     env = dict(os.environ)
     env["PYTHONUNBUFFERED"] = "1"
     if headful:
-        disp_v = str(display or RECOVERY_DISPLAY).strip() or ":98"
+        disp_v = str((getattr(slot_ctx, "display", "") if slot_ctx is not None else "") or display or RECOVERY_DISPLAY).strip() or RECOVERY_DISPLAY
         env["DISPLAY"] = disp_v
-        if disp_v == ":98":
+        if slot_ctx is not None and getattr(slot_ctx, "target", ""):
+            env["AIGROUPCHAT_HANDOFF_TARGET"] = str(slot_ctx.target)
+        if _is_bare_xvfb_display(disp_v):
             env.pop("XAUTHORITY", None)
         else:
             xa = Path.home() / ".Xauthority"
@@ -21115,16 +21682,18 @@ def _run_pool_slot_oauth_login(
                     continue
                 lines_buf.append(txt)
                 if "[HANDOFF_RESUMED]" in txt:
+                    _eff_res_dsp = str((getattr(slot_ctx, "display", "") if slot_ctx is not None else "") or env.get("DISPLAY") or RECOVERY_DISPLAY)
+                    _eff_res_tgt = str((getattr(slot_ctx, "target", "") if slot_ctx is not None else "") or env.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if _eff_res_dsp == RECOVERY_DISPLAY else "display0"))
                     if headful:
-                        _focus_pid_x11_window(str(env.get("DISPLAY") or RECOVERY_DISPLAY), int(proc_p.pid), profile_dir=_pool_profile_dir(root, pool, slot))
+                        _focus_pid_x11_window(_eff_res_dsp, int(proc_p.pid), profile_dir=_pool_profile_dir(root, pool, slot))
                     rs_r = txt.split("[HANDOFF_RESUMED]", 1)[1].strip()[:160] or "检测到人机验证已通过，正在自动续接填写密码/2FA..."
                     if callable(handoff_cb):
                         try:
                             handoff_cb({
                                 "waiting_human": True,
                                 "handoff_phase": "resuming",
-                                "target": "recovery",
-                                "display": env.get("DISPLAY") or ":98",
+                                "target": _eff_res_tgt,
+                                "display": _eff_res_dsp,
                                 "account": slot,
                                 "email": email,
                                 "reason": rs_r,
@@ -21137,10 +21706,12 @@ def _run_pool_slot_oauth_login(
                         except Exception:
                             pass
                     continue
-                hm = re.search(r"\[HANDOFF_REQUIRED\]\s+target=([a-z0-9_]+)\s+display=([^\s]+)\s+reason=(.+)$", txt)
+                hm = re.search(r"\[HANDOFF_REQUIRED\]\s+target=([a-zA-Z0-9_:-]+)\s+display=([^\s]+)\s+reason=(.+)$", txt)
                 if hm:
+                    _eff_req_dsp = str((getattr(slot_ctx, "display", "") if slot_ctx is not None else "") or hm.group(2) or env.get("DISPLAY") or RECOVERY_DISPLAY)
+                    _eff_req_tgt = str((getattr(slot_ctx, "target", "") if slot_ctx is not None else "") or hm.group(1))
                     if headful:
-                        _focus_pid_x11_window(hm.group(2) or str(env.get("DISPLAY") or RECOVERY_DISPLAY), int(proc_p.pid), profile_dir=_pool_profile_dir(root, pool, slot))
+                        _focus_pid_x11_window(_eff_req_dsp, int(proc_p.pid), profile_dir=_pool_profile_dir(root, pool, slot))
                     rs_h = hm.group(3).strip()[:160]
                     _now_h = int(time.time())
                     _to_h = int((handoff_deadline_box or {}).get("timeout_sec") or DEFAULT_HANDOFF_COUNTDOWN_SEC)
@@ -21154,8 +21725,8 @@ def _run_pool_slot_oauth_login(
                             handoff_cb({
                                 "waiting_human": True,
                                 "handoff_phase": "waiting_human",
-                                "target": hm.group(1),
-                                "display": hm.group(2),
+                                "target": _eff_req_tgt,
+                                "display": _eff_req_dsp,
                                 "account": slot,
                                 "email": email,
                                 "sub_platform": sub_platform,
@@ -21312,6 +21883,8 @@ def _run_antigravity_desktop_oauth_import(
         waiting_emitted = False
         last_reason = ""
         try:
+            _agy_tgt = str(getattr(slot_ctx, "target", "") or "recovery") if slot_ctx is not None else "recovery"
+            _agy_dsp = str(getattr(slot_ctx, "display", "") or RECOVERY_DISPLAY) if slot_ctx is not None else RECOVERY_DISPLAY
             start_res = _dlf.start_login_flow(
                 root,
                 {
@@ -21319,7 +21892,8 @@ def _run_antigravity_desktop_oauth_import(
                     "account": slot,
                     "email": email,
                     "platform": "antigravity",
-                    "target": "recovery",
+                    "target": _agy_tgt,
+                    "display": _agy_dsp,
                     "client_type": "enterprise",
                     "auto_fill_password": True,
                     "idle_timeout_sec": (900 if interactive_handoff else max(90, int(timeout_sec or 180))),
@@ -21371,7 +21945,7 @@ def _run_antigravity_desktop_oauth_import(
                         except Exception:
                             pass
                         return False, (hrc or "needs_human_verification"), (hban or "需要人工交互验证")
-                    reason_s = hban or "请在 :98 远程桌面完成 Antigravity Google OAuth 授权"
+                    reason_s = hban or f"请在 {_agy_dsp} 远程桌面完成 Antigravity Google OAuth 授权"
                     if not waiting_emitted or reason_s != last_reason:
                         waiting_emitted = True
                         last_reason = reason_s
@@ -21382,8 +21956,8 @@ def _run_antigravity_desktop_oauth_import(
                                 handoff_cb({
                                     "waiting_human": True,
                                     "handoff_phase": "waiting_human",
-                                    "target": "recovery",
-                                    "display": RECOVERY_DISPLAY,
+                                    "target": _agy_tgt,
+                                    "display": _agy_dsp,
                                     "account": slot,
                                     "email": email,
                                     "reason": reason_s,
@@ -21400,8 +21974,8 @@ def _run_antigravity_desktop_oauth_import(
                             handoff_cb({
                                 "waiting_human": True,
                                 "handoff_phase": "resuming",
-                                "target": "recovery",
-                                "display": RECOVERY_DISPLAY,
+                                "target": _agy_tgt,
+                                "display": _agy_dsp,
                                 "account": slot,
                                 "email": email,
                                 "reason": "正在自动继续 Antigravity OAuth 授权与校验...",
@@ -21411,7 +21985,7 @@ def _run_antigravity_desktop_oauth_import(
                         except Exception:
                             pass
                     elif interactive_handoff and not waiting_emitted and (time.time() - start_ts) >= 12.0:
-                        reason_s = "正在 :98 运行 Antigravity OAuth 授权（可查看画面或手动介入）"
+                        reason_s = f"正在 {_agy_dsp} 运行 Antigravity OAuth 授权（可查看画面或手动介入）"
                         waiting_emitted = True
                         last_reason = reason_s
                         if slot_ctx is not None:
@@ -21421,8 +21995,8 @@ def _run_antigravity_desktop_oauth_import(
                                 handoff_cb({
                                     "waiting_human": True,
                                     "handoff_phase": "waiting_human",
-                                    "target": "recovery",
-                                    "display": RECOVERY_DISPLAY,
+                                    "target": _agy_tgt,
+                                    "display": _agy_dsp,
                                     "account": slot,
                                     "email": email,
                                     "reason": reason_s,
@@ -21502,15 +22076,17 @@ def _run_antigravity_desktop_oauth_import(
                 pool="antigravity",
                 account=slot,
                 email=email,
-                reason=f"将在 :98 启动 Antigravity Google OAuth 2.0 授权 ({email})",
+                reason=f"将在独立虚拟桌面启动 Antigravity Google OAuth 2.0 授权 ({email})",
                 on_cancel=on_cancel,
                 requeued=requeued_x98,
                 isolate_x98=(not str(root).startswith(tempfile.gettempdir())),
+                resource_key=str(pdir.resolve()),
             ) as slot_ctx:
-                try:
-                    ensure_recovery_display()
-                except Exception:
-                    pass
+                if slot_ctx.display == RECOVERY_DISPLAY:
+                    try:
+                        ensure_recovery_display()
+                    except Exception:
+                        pass
                 ok_r, st_r, out_r = _run_one(slot_ctx=slot_ctx, preempt_event=slot_ctx.preempt_event)
         except RuntimeError as q_exc:
             if cancel_event is not None and cancel_event.is_set():
@@ -22157,7 +22733,7 @@ def import_sealed_gmails_to_pool(
                 if _item_interrupted():
                     ok_chk, st_chk, out_chk = False, "cancelled", "当前账号已中断"
                 elif pool == "antigravity":
-                    _emit(f"[{idx}/{total_cnt}] 🚀 {slot} ({ce}): 在服务器 :98 发起 Cockpit 标准 Antigravity OAuth 2.0 授权...")
+                    _emit(f"[{idx}/{total_cnt}] 🚀 {slot} ({ce}): 在服务器独立虚拟桌面发起 Cockpit 标准 Antigravity OAuth 2.0 授权...")
                     ok_chk, st_chk, out_chk = _run_antigravity_desktop_oauth_import(
                         root,
                         slot,
@@ -22185,7 +22761,7 @@ def import_sealed_gmails_to_pool(
                     if ok_oauth:
                         ok_chk, st_chk, out_chk = True, "ok", out_oauth
                     elif interactive_handoff and st_oauth not in ("cancelled", "account_deactivated") and not _item_interrupted():
-                        _emit(f"[{idx}/{total_cnt}] {slot} ({ce}): 遇到人工验证 ({st_oauth})，正在为您自动打开 :98 远程画面并定位...")
+                        _emit(f"[{idx}/{total_cnt}] {slot} ({ce}): 遇到人工验证 ({st_oauth})，正在为您自动分配独立虚拟桌面并定位...")
                         requeued_x98 = False
                         ok_h, st_h, out_h = False, "cancelled", "用户取消了当前人工接管操作"
                         while True:
@@ -22226,11 +22802,15 @@ def import_sealed_gmails_to_pool(
                                     on_cancel=on_cancel,
                                     requeued=requeued_x98,
                                     isolate_x98=(not in_tmp),
+                                    resource_key=str(pdir.resolve()),
                                 ) as slot_ctx:
-                                    try:
-                                        ensure_recovery_display()
-                                    except Exception:
-                                        pass
+                                    _assigned_disp = slot_ctx.display
+                                    _assigned_tgt = slot_ctx.target
+                                    if _assigned_disp == RECOVERY_DISPLAY:
+                                        try:
+                                            ensure_recovery_display()
+                                        except Exception:
+                                            pass
                                     _eff_h_to = max(60, int(handoff_timeout_sec or DEFAULT_HANDOFF_COUNTDOWN_SEC))
                                     _now_init = int(time.time())
                                     _dl_box = {
@@ -22240,15 +22820,15 @@ def import_sealed_gmails_to_pool(
                                     }
                                     item_meta["deadline_box"] = _dl_box
                                     _sub_lbl = f" [{clean_sub_p.upper()}]" if clean_sub_p else ""
-                                    _init_rs = f"正在 :98 打开 {slot}{_sub_lbl} 验证画面（{st_oauth}），请单击确认，完成后自动续接保存..."
+                                    _init_rs = f"正在 {_assigned_disp} 打开 {slot}{_sub_lbl} 验证画面（{st_oauth}），请单击确认，完成后自动续接保存..."
                                     slot_ctx.update(handoff_phase="waiting_human", reason=_init_rs, account=slot, email=raw_em)
                                     if callable(handoff_cb):
                                         try:
                                             handoff_cb({
                                                 "waiting_human": True,
                                                 "handoff_phase": "waiting_human",
-                                                "target": "recovery",
-                                                "display": RECOVERY_DISPLAY,
+                                                "target": _assigned_tgt,
+                                                "display": _assigned_disp,
                                                 "account": slot,
                                                 "email": raw_em,
                                                 "sub_platform": clean_sub_p,
@@ -22262,6 +22842,10 @@ def import_sealed_gmails_to_pool(
 
                                     def _cb_with_coord(info: dict[str, Any]) -> None:
                                         if isinstance(info, dict):
+                                            info = dict(info)
+                                            if info.get("waiting_human"):
+                                                info["target"] = _assigned_tgt
+                                                info["display"] = _assigned_disp
                                             slot_ctx.update(
                                                 handoff_phase=str(info.get("handoff_phase") or ""),
                                                 reason=str(info.get("reason") or ""),
@@ -22280,7 +22864,7 @@ def import_sealed_gmails_to_pool(
                                         timeout_sec=0,
                                         headful=True,
                                         wait_manual=True,
-                                        display=RECOVERY_DISPLAY,
+                                        display=_assigned_disp,
                                         log_fn=_emit,
                                         handoff_cb=_cb_with_coord,
                                         cancel_event=item_stop_ev,
@@ -22496,14 +23080,35 @@ def provider_bans_path(root: Path) -> Path:
     return root / "state/provider_bans.json"
 
 
+_PROVIDER_BANS_CACHE: dict[str, tuple[tuple[int, int] | None, dict[str, dict[str, dict[str, Any]]]]] = {}
+
+
 def load_provider_bans(root: Path) -> dict[str, dict[str, dict[str, Any]]]:
-    doc = load_json(provider_bans_path(root), {"accounts": {}, "updated_at": 0})
+    p = provider_bans_path(root)
+    pkey = str(p)
+    try:
+        st = p.stat()
+        sig: tuple[int, int] | None = (int(st.st_mtime_ns), int(st.st_size))
+    except OSError:
+        sig = None
+    cached = _PROVIDER_BANS_CACHE.get(pkey)
+    if cached is not None and cached[0] == sig:
+        return cached[1]
+    if sig is None:
+        empty: dict[str, dict[str, dict[str, Any]]] = {}
+        _PROVIDER_BANS_CACHE[pkey] = (None, empty)
+        return empty
+    doc = load_json(p, {"accounts": {}, "updated_at": 0})
     if not isinstance(doc, dict):
-        return {}
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        _PROVIDER_BANS_CACHE[pkey] = (sig, out)
+        return out
     accts = doc.get("accounts")
     if not isinstance(accts, dict):
-        return {}
-    out: dict[str, dict[str, dict[str, Any]]] = {}
+        out = {}
+        _PROVIDER_BANS_CACHE[pkey] = (sig, out)
+        return out
+    out = {}
     for k, v in accts.items():
         if not isinstance(v, dict):
             continue
@@ -22516,6 +23121,9 @@ def load_provider_bans(root: Path) -> dict[str, dict[str, dict[str, Any]]]:
                 pmap[str(p_k)] = dict(p_v)
         if pmap:
             out[ce] = pmap
+    if len(_PROVIDER_BANS_CACHE) > 64:
+        _PROVIDER_BANS_CACHE.clear()
+    _PROVIDER_BANS_CACHE[pkey] = (sig, out)
     return out
 
 

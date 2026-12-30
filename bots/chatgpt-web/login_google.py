@@ -510,10 +510,10 @@ def _build_launch_kwargs(acct: str, pdir: str, *, headful: bool, env: dict[str, 
             "--disable-features=BoundSessionCredentials",
         ],
         "ignore_default_args": ["--enable-automation"],
-        "viewport": {"width": 1440, "height": 900} if str(env.get("DISPLAY") or "").strip() == ":98" else {"width": 1280, "height": 860},
+        "viewport": {"width": 1440, "height": 900} if (str(env.get("DISPLAY") or "").strip() == ":98" or (str(env.get("DISPLAY") or "").strip().startswith(":") and str(env.get("DISPLAY") or "").strip()[1:].isdigit() and 220 <= int(str(env.get("DISPLAY") or "").strip()[1:]) <= 239)) else {"width": 1280, "height": 860},
         "timeout": 60000,
     }
-    if str(env.get("DISPLAY") or "").strip() == ":98":
+    if (str(env.get("DISPLAY") or "").strip() == ":98" or (str(env.get("DISPLAY") or "").strip().startswith(":") and str(env.get("DISPLAY") or "").strip()[1:].isdigit() and 220 <= int(str(env.get("DISPLAY") or "").strip()[1:]) <= 239)):
         kw["args"].extend(["--window-size=1440,900", "--window-position=0,0"])
     if chrome:
         kw["executable_path"] = chrome
@@ -797,7 +797,7 @@ def _wait_manual_loop(
 ) -> bool | str:
     """Wait in visible desktop Chrome mode until human completes login or challenge clears for auto-resume."""
     disp = os.environ.get("DISPLAY", ":0").strip() or ":0"
-    tgt = "recovery" if disp == ":98" else "display0"
+    tgt = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp == ":98" else "display0"))
     eff_wait = (_GWS_MOD.effective_manual_wait_sec(max_wait, 180) if (_GWS_MOD is not None and hasattr(_GWS_MOD, "effective_manual_wait_sec")) else (7200 if int(max_wait or 0) <= 0 else max(180, int(max_wait))))
     rs = (reason or "请完成最后一步验证").replace("\n", " ")[:120]
     print(f"[{acct}] [HANDOFF_REQUIRED] target={tgt} display={disp} reason={rs}", flush=True)
@@ -1310,7 +1310,7 @@ def login_account(
         env = dict(os.environ)
         if headful:
             env.setdefault("DISPLAY", ":0")
-            if str(env.get("DISPLAY") or "").strip() == ":98":
+            if str(env.get("DISPLAY") or "").strip() != ":0" and str(env.get("DISPLAY") or "").strip().startswith(":"):
                 env.pop("XAUTHORITY", None)
             else:
                 gdm_xauth = f"/run/user/{os.getuid()}/gdm/Xauthority"

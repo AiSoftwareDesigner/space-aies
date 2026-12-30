@@ -144,10 +144,17 @@ bin/gw/*.AppImage
 **/network_plugins/**
 config/network_peers.json
 
+# --- Platform plugin private state, third-party packages & paid licenses ---
+runtime/state/
+plugins/third-party/
+*.license.json
+
 # --- Space AIES hardened release excludes ---
 /workspace/
 /.pytest_cache/
 **/__pycache__/
+plugins/third-party/
+*.license.json
 bots/*/config.json
 bots/*/accounts.json
 bots/**/*.token

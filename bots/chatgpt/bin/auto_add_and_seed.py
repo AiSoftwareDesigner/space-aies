@@ -430,7 +430,7 @@ def auto_add_and_seed(acct: str, email: str = "", *, headful: bool = False, wait
             tmp_auth = staging_home / "auth.json"
             handoff_announced_cx = False
             disp_cx = str(env.get("DISPLAY") or ":0").strip() or ":0"
-            tgt_cx = "recovery" if disp_cx == ":98" else "display0"
+            tgt_cx = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp_cx == ":98" else "display0"))
 
             while time.time() < deadline:
                 poll_handoff_cmd_file(page, creds, {}, target_ready_fn=lambda _p: tmp_auth.is_file() and tmp_auth.stat().st_size >= 500)

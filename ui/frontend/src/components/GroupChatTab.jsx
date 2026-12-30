@@ -1964,7 +1964,7 @@ const TopicThreadCard = memo(function TopicThreadCard({
   );
 });
 
-const GroupChatTab = memo(function GroupChatTab({ notify }) {
+const GroupChatTab = memo(function GroupChatTab({ isActive = true, notify }) {
   const _savedGrp = useMemo(() => loadGroupSaved(), []);
   const [rooms, setRooms] = useState([]);
   const [models, setModels] = useState([]);
@@ -4518,7 +4518,7 @@ const GroupChatTab = memo(function GroupChatTab({ notify }) {
             <div className={`min-w-0 lg:w-[var(--gdesk-w)] lg:shrink-0 ${paneHeightCls}`}>
               <BotVirtualDesktopPane
                 botId={effectiveGroupDesktopBot}
-                active={showGroupDesktop}
+                active={isActive && showGroupDesktop}
                 workspacePath={matchedDetail?.project_context?.project_path || ''}
                 roomMembers={curRoom?.members || []}
                 onSelectBot={(b) => setGroupDesktopBot(b)}

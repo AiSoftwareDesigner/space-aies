@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "social-mobile",
+  "name": "社交媒体手机池",
+  "short_label": "社交媒体手机池",
+  "category": "media",
+  "category_label": "社媒与创作",
+  "description": "Redroid 隔离容器手机矩阵，支持多社媒账号固化、休眠与 scrcpy 投屏",
+  "version": "1.6.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "container.mobile",
+    "scrcpy.view"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": false,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "social-mobile"
+}

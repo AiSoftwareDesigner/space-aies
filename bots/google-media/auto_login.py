@@ -290,7 +290,7 @@ def _drive_kaggle_sso(
 
     if wait_manual and not kstate.get("banned") and not kstate.get("logged_in"):
         disp_str = str(display or os.environ.get("DISPLAY") or ":98").strip() or ":98"
-        tgt = "recovery" if disp_str == ":98" else "display0"
+        tgt = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp_str == ":98" else "display0"))
         wait_budget = gwsso.effective_manual_wait_sec(timeout_sec, default_min=240)
         dl_k = time.time() + wait_budget
         print(

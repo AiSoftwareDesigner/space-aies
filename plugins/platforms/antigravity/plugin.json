@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "antigravity",
+  "name": "Antigravity (agy)",
+  "short_label": "Antigravity",
+  "category": "cli",
+  "category_label": "桌面与 CLI",
+  "description": "Google DeepMind Agent IDE 账号池，支持共享模型探测、智慧调度与一键切最优 Pro 号",
+  "version": "2.4.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "sso.delegate",
+    "quota.probe",
+    "client.switch",
+    "gateway.models"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": true,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "antigravity"
+}

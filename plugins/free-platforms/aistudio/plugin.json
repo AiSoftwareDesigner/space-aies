@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "aistudio",
+  "name": "Google AI Studio",
+  "short_label": "AI Studio",
+  "pool_label": "Google AI Studio",
+  "short_desc": "Google 官方免费 API，含 Gemini 4 / 2.5 Pro 等 10 个模型",
+  "route_badge": "Google 官方免费 API",
+  "category": "official_api",
+  "recommended": true,
+  "gateway_api_supported": true,
+  "has_desktop_app": false,
+  "web_only": false,
+  "scheduling_mode": "api",
+  "scheduling_badge": "API 直连调度 · 无独立 App",
+  "app_support_note": "支持 HTTP API 接入网关 (:8048 -> :8046)，可调度给 Codex / Claude Code / Cursor / VS Code 等客户端使用（平台本身无独立桌面 App）",
+  "web_only_warning": "",
+  "models_count": 10,
+  "gateway_prefix": "aistudio_",
+  "tagline": "每个 Gmail 免费签发永久 AIzaSy... 密钥，直连官方 OpenAI 兼容接口调用 Gemini 4 Hydrogen / 3.8 Flash / 2.5 Pro",
+  "daily_quota": "单号独立享有官方免费层 RPM/RPD 额度（每日太平洋午夜重置，多 Gmail 轮询线性叠加）",
+  "auth_mode": "api_key",
+  "auth_mode_label": "永久 API Key (AIzaSy...) · Google 一方直通",
+  "urls": {
+    "home_url": "https://aistudio.google.com/",
+    "login_url": "https://aistudio.google.com/apikey",
+    "api_key_url": "https://aistudio.google.com/apikey",
+    "quota_url": "https://aistudio.google.com/rate-limit",
+    "docs_url": "https://ai.google.dev/gemini-api/docs/pricing"
+  },
+  "gmail_import": {
+    "supported": true,
+    "supports_sealed_gmail": true,
+    "supports_password_2fa": true,
+    "supports_manual_api_key": true,
+    "cookie_weaning": false,
+    "cookie_policy_note": "Google 官方一方站点，共用并刷新 Master Vault 固化 Google 会话",
+    "email_restriction": "支持全部个人 @gmail.com（受限企业/未成年号需开通 AI Studio 权限）",
+    "automation_level": "全自动免人工：已固化 Gmail 一键打开 /apikey 自动同意条款并创建/提取 AIzaSy... 密钥"
+  },
+  "how_to_add_steps": [
+    "方式1（最推荐）：安装插件后点击「导入已固化 Gmail」，勾选邮箱总览里已固化的 Gmail，全自动提取 AIzaSy... Key 入池。",
+    "方式2（手动填 Key）：点「一键打开 API Key 网页」登录复制 AIzaSy... 密钥 -> 点「新增账号」填入邮箱与 API Key。",
+    "方式3（账密自动登）：在「导入已固化 Gmail -> 账密批量导入」输入 邮箱----密码----2FA 自动登录取 Key。"
+  ],
+  "account_fields": [
+    "绑定 Gmail 邮箱（自动分配 17901..17959 独立 Clash 代理端口）",
+    "AI Studio API Key（AIzaSy 开头 39 位密钥，0600 权限加密落盘）",
+    "Google SSO 固化锚点状态 & /v1beta/openai/models 探活状态"
+  ],
+  "free_models": [
+    "aistudio_gemini-4-hydrogen",
+    "aistudio_gemini-3.8-flash",
+    "aistudio_gemini-3.7-flash",
+    "aistudio_gemini-3.6-flash",
+    "aistudio_gemini-3.5-flash",
+    "aistudio_gemini-3.5-flash-lite",
+    "aistudio_gemini-2.5-pro",
+    "aistudio_gemini-2.5-flash",
+    "aistudio_gemma-4-31b-it",
+    "aistudio_gemma-4-26b-a4b-it"
+  ]
+}

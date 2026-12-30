@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowLeft, Bot, CheckCircle2, ChevronDown, ChevronUp, Clock,
+  AlertTriangle, ArrowLeft, ArrowRight, Bot, CheckCircle2, ChevronDown, ChevronUp, Clock, Plus,
   ExternalLink, Globe, KeyRound, Loader2, Lock, Monitor, Pause, Play, Power, RefreshCw,
-  RotateCw, Save, ShieldAlert, Smartphone, Trash2, Wifi, X, XCircle, Zap,
+  RotateCw, Save, ShieldAlert, ShieldCheck, Smartphone, Store, Trash2, Wifi, X, XCircle, Zap,
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import RemoteDesktopViewer from './RemoteDesktopViewer';
@@ -166,6 +166,10 @@ function fmtCountdown(sec) {
 export default function RemoteDesktopTab({
   isActive = true,
   pools = [],
+  remotePlugins = [],
+  selectedPlugin = 'home',
+  onSelectPlugin,
+  onRefreshOverview,
   desktopIntent = null,
   onConsumeIntent,
   onNavigatePool,
@@ -207,6 +211,71 @@ export default function RemoteDesktopTab({
   const [historyExpanded, setHistoryExpanded] = useState(false);
   const [clearingFinished, setClearingFinished] = useState(false);
   const [hiddenFinishedIds, setHiddenFinishedIds] = useState({});
+  const [activeDevice, setActiveDevice] = useState(null); // { pluginId, target, title, subtitle }
+  const [quickLaunchOpen, setQuickLaunchOpen] = useState(false);
+  const [remoteStoreData, setRemoteStoreData] = useState(null);
+  const [remoteStoreBusy, setRemoteStoreBusy] = useState('');
+  const [botDesktopsCount, setBotDesktopsCount] = useState(null);
+  const prevPluginRef = useRef(selectedPlugin);
+
+  const openDevice = useCallback((pluginId, tgt, title, subtitle = '') => {
+    setTarget(tgt);
+    setActiveDevice({ pluginId, target: tgt, title: title || tgt, subtitle });
+  }, []);
+
+  const loadRemoteStore = useCallback(async (force = false) => {
+    try {
+      const qs = force ? '?force=1' : '';
+      const res = await apiFetch(`/api/remote-plugins${qs}`);
+      if (res?.ok) setRemoteStoreData(res);
+    } catch {}
+  }, []);
+
+  const toggleRemotePlugin = useCallback(async (pluginId, install) => {
+    setRemoteStoreBusy(pluginId);
+    try {
+      await apiFetch(`/api/remote-plugins/${encodeURIComponent(pluginId)}/${install ? 'install' : 'uninstall'}`, {
+        method: 'POST',
+        body: '{}',
+      });
+      notify?.(
+        install
+          ? `已安装远程设备插件「${pluginId}」`
+          : `已卸载远程设备插件「${pluginId}」（设备与容器数据 100% 保留）`,
+        'success',
+      );
+      await loadRemoteStore(true);
+      onRefreshOverview?.({ force: true, silent: true });
+    } catch (e) {
+      notify?.(`插件操作失败: ${e.message}`, 'error');
+    } finally {
+      setRemoteStoreBusy('');
+    }
+  }, [loadRemoteStore, notify, onRefreshOverview]);
+
+  useEffect(() => {
+    if (prevPluginRef.current !== selectedPlugin) {
+      prevPluginRef.current = selectedPlugin;
+      setActiveDevice(null);
+    }
+    if (isActive && selectedPlugin === 'store') {
+      loadRemoteStore(false);
+    }
+  }, [selectedPlugin, isActive, loadRemoteStore]);
+
+  useEffect(() => {
+    if (!isActive) return;
+    apiFetch('/api/bot-desktops', { timeoutMs: 6500 })
+      .then((res) => {
+        if (!res?.hosts) return;
+        let cnt = 0;
+        for (const h of ['thinkbook', 'leishen']) {
+          cnt += (res.hosts?.[h]?.active_desktops || res.hosts?.[h]?.active_browsers || []).length;
+        }
+        setBotDesktopsCount(cnt);
+      })
+      .catch(() => {});
+  }, [isActive, selectedPlugin]);
   const lastIntentTsRef = useRef(0);
   const terminalNotifiedRef = useRef(new Set());
   const flowsInitializedRef = useRef(false);
@@ -361,7 +430,13 @@ export default function RemoteDesktopTab({
   useEffect(() => {
     if (!desktopIntent || !desktopIntent._ts || desktopIntent._ts === lastIntentTsRef.current) return;
     lastIntentTsRef.current = desktopIntent._ts;
-    if (desktopIntent.target) setTarget(desktopIntent.target);
+    if (desktopIntent.target) {
+      const t = String(desktopIntent.target);
+      const pid = t.startsWith('emulator') ? 'virtual-phone' : t.startsWith('phone:') ? 'physical-phone' : 'cloud-desktop';
+      setTarget(t);
+      setActiveDevice({ pluginId: pid, target: t, title: desktopIntent.title || t, subtitle: desktopIntent.pool ? `${desktopIntent.pool}${desktopIntent.account ? ' / ' + desktopIntent.account : ''}` : '' });
+      onSelectPlugin?.(pid);
+    }
     if (desktopIntent.pool) {
       setQuickPool(desktopIntent.pool === 'email' ? '__email__' : desktopIntent.pool);
     }
@@ -939,30 +1014,46 @@ export default function RemoteDesktopTab({
     return mp;
   }, [loginFlows]);
 
+  const effRemotePlugins = useMemo(() => {
+    const src = (remoteStoreData?.plugins && remoteStoreData.plugins.length > 0)
+      ? remoteStoreData.plugins
+      : (Array.isArray(remotePlugins) && remotePlugins.length > 0 ? remotePlugins : [
+          { id: 'virtual-phone', name: '虚拟手机 (Redroid 容器池)', short_label: '虚拟手机', description: '极简恢复手机 (:15556) 与隔离社媒云手机矩阵', version: '1.4.0', installed: true },
+          { id: 'physical-phone', name: '个人真机 (局域网 / Tailscale)', short_label: '个人真机', description: '局域网 / USB 自动发现 + Tailscale 异地直连 + scrcpy 投屏', version: '1.3.0', installed: true },
+          { id: 'cloud-desktop', name: '云主机与虚拟桌面', short_label: '云主机/桌面', description: '账号恢复桌面 (:98)、物理桌面 (:0) 与双机 Bot 虚拟桌面导航', version: '2.0.0', installed: true },
+        ]);
+    return src;
+  }, [remoteStoreData, remotePlugins]);
+
+  const installedRemotePlugins = useMemo(() => effRemotePlugins.filter((x) => x.installed !== false), [effRemotePlugins]);
+  const isStoreView = selectedPlugin === 'store';
+  const isViewerMode = !isStoreView && Boolean(activeDevice?.target);
+  const isPluginListView = !isStoreView && !isViewerMode && Boolean(selectedPlugin && selectedPlugin !== 'home');
+  const isHomeView = !isStoreView && !isViewerMode && !isPluginListView;
+
+  const connectedPhones = Array.isArray(phonesData?.phones) ? phonesData.phones : [];
+  const tsPeers = Array.isArray(phonesData?.tailscale_peers) ? phonesData.tailscale_peers : [];
+  const vphoneTotalOnline = (androidStatus?.emulator_online ? 1 : 0) + emulatorTargets.length;
+  const activePluginMeta = effRemotePlugins.find((x) => x.id === (activeDevice?.pluginId || selectedPlugin)) || null;
+  const goRemoteHome = () => {
+    setActiveDevice(null);
+    onSelectPlugin?.('home');
+  };
+
   return (
     <div className="space-y-4">
-      {/* Top Control & Quick Account Launcher */}
-      <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="flex items-center gap-2 text-sm font-semibold text-slate-100">
-              <Monitor className="h-4 w-4 text-cyan-400" />
-              远程桌面控制台（自动登录状态机 + 人工断点接管）
-            </h2>
-            <p className="mt-0.5 text-[11px] text-slate-400">
-              后端自动完成拉起桌面、Cookie 弹窗、Google SSO、多语言引导页与协议滚动；仅在手机号验证 / SMS / 2FA / CAPTCHA 时暂停交由你接管，完成后自动核验写回。
-            </p>
+      {/* Shared Quick Launch Drawer (toggled cleanly on demand — never permanently stacked!) */}
+      {quickLaunchOpen && !isStoreView && (
+        <div className="rounded-2xl border border-cyan-500/35 bg-[#0e1526] p-4 space-y-2.5 shadow-lg">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-cyan-200">
+              <Zap className="h-3.5 w-3.5" />
+              快速发起账号登录 / 打开浏览器窗口
+            </div>
+            <button type="button" onClick={() => setQuickLaunchOpen(false)} className="text-slate-400 hover:text-white">
+              <X className="h-4 w-4" />
+            </button>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <ActionBtn size="xs" variant="primary" loading={startingDisplay} onClick={startDisplay98}>
-              <Play className="h-3 w-3" /> 确保 :98 桌面就绪
-            </ActionBtn>
-            <ActionBtn size="xs" onClick={loadSessions}>
-              <RefreshCw className="h-3 w-3" /> 刷新会话 ({sessions.length})
-            </ActionBtn>
-          </div>
-        </div>
-
         {/* Quick Open / Auto-Login Any Pool Account */}
         <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/90 bg-[#090e1a] p-2.5 text-xs">
           <span className="text-[11px] font-medium text-cyan-300 shrink-0">快速发起:</span>
@@ -1025,6 +1116,406 @@ export default function RemoteDesktopTab({
           </ActionBtn>
         </div>
 
+
+        </div>
+      )}
+
+      {/* VIEW 1: Remote Desktop Home (Installed Remote Device Plugins Apple Bento Grid) */}
+      {isHomeView && (
+        <div className="mx-auto max-w-6xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight text-slate-100">远程桌面中心</h1>
+              <p className="mt-0.5 text-xs text-slate-400">
+                已安装 {installedRemotePlugins.length} 个远程设备插件 · 先选设备类型，再选择具体设备进入实时画面
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setQuickLaunchOpen((v) => !v)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-3 py-1.5 text-xs font-medium text-cyan-100 hover:bg-cyan-500/25"
+              >
+                <Zap className="h-3.5 w-3.5" />
+                快速发起登录
+              </button>
+              <button
+                type="button"
+                onClick={() => onSelectPlugin?.('store')}
+                className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+              >
+                <Store className="h-3.5 w-3.5" />
+                远程设备插件
+              </button>
+            </div>
+          </div>
+
+          {/* Urgent Human Takeover Strip (only rendered when flows are actively running!) */}
+          {activeFlows.length > 0 && (
+            <div className="rounded-2xl border border-amber-500/50 bg-amber-950/25 p-4 flex flex-wrap items-center justify-between gap-3">
+              <div className="flex items-center gap-3 min-w-0">
+                <AlertTriangle className="h-5 w-5 shrink-0 text-amber-300 animate-pulse" />
+                <div className="min-w-0">
+                  <div className="text-xs font-semibold text-amber-100">
+                    当前有 {activeFlows.length} 个自动登录任务进行中（点击右侧直接进入画面接管）
+                  </div>
+                  <div className="truncate text-[11px] text-amber-200/80">
+                    {activeFlows.map((f) => `${f.pool}/${f.account} (${f.state})`).join(' · ')}
+                  </div>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => openDevice('cloud-desktop', activeFlows[0]?.target || 'recovery', '账号恢复桌面 (:98)', `${activeFlows[0]?.pool}/${activeFlows[0]?.account}`)}
+                className="inline-flex shrink-0 items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300"
+              >
+                立即进入画面接管 <ArrowRight className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
+          {/* Installed Remote Device Plugin Bento Grid */}
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+            {installedRemotePlugins.map((rp) => {
+              const isVPhone = rp.id === 'virtual-phone';
+              const isPPhone = rp.id === 'physical-phone';
+              const isCloud = rp.id === 'cloud-desktop';
+              const IconComp = isVPhone ? Smartphone : isPPhone ? Wifi : Monitor;
+              const statPill = isVPhone
+                ? `${vphoneTotalOnline} 台在线`
+                : isPPhone
+                  ? `${connectedPhones.length} 已连 / ${tsPeers.length} 节点`
+                  : `${2 + (botDesktopsCount ?? 0)} 个桌面`;
+              const subMetric = isVPhone
+                ? `极简手机 ${androidStatus?.emulator_online ? '在线' : '休眠'} · 社媒云手机 ${emulatorTargets.length} 台`
+                : isPPhone
+                  ? `scrcpy ${phonesData?.scrcpy_available ? (phonesData?.scrcpy_version || '5.2') + ' 就绪' : '待安装'} · 局域网/USB/Tailscale`
+                  : `恢复桌面 :98 · 物理桌面 :0 · ${sessions.length} 个会话`;
+
+              return (
+                <div
+                  key={rp.id}
+                  role="button"
+                  tabIndex={0}
+                  onClick={() => onSelectPlugin?.(rp.id)}
+                  onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectPlugin?.(rp.id); } }}
+                  className="group flex cursor-pointer flex-col justify-between gap-4 rounded-2xl border border-slate-800/90 bg-[#0d1424] p-5 shadow-sm transition hover:border-cyan-500/55 hover:bg-[#10192d]"
+                >
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className={`flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border ${
+                        isVPhone ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                          : isPPhone ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-300'
+                            : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                      }`}>
+                        <IconComp className="h-5 w-5" />
+                      </div>
+                      <span className="shrink-0 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-emerald-300 tabular-nums">
+                        {statPill}
+                      </span>
+                    </div>
+                    <div>
+                      <h3 className="text-base font-semibold text-slate-100">{rp.short_label || rp.name}</h3>
+                      <p className="mt-1 text-xs leading-relaxed text-slate-400">{rp.description}</p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3 text-[11.5px]">
+                    <span className="truncate text-slate-400">{subMetric}</span>
+                    <span className="shrink-0 font-semibold text-cyan-300 transition group-hover:translate-x-0.5">
+                      查看设备 →
+                    </span>
+                  </div>
+                </div>
+              );
+            })}
+
+            {/* Extensible Plugin Slot Card */}
+            <button
+              type="button"
+              onClick={() => onSelectPlugin?.('store')}
+              className="flex min-h-[196px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-700/80 bg-transparent p-5 text-center transition hover:border-cyan-500/50 hover:bg-[#0d1424]/70"
+            >
+              <div className="flex h-12 w-12 items-center justify-center rounded-2xl bg-slate-800/80 text-cyan-300">
+                <Plus className="h-5 w-5" />
+              </div>
+              <div className="text-sm font-semibold text-slate-200">管理 / 拓展远程设备插件</div>
+              <div className="text-[11px] text-slate-400">支持按插件插拔虚拟手机、真机、云主机与后续 RDP/VNC 协议</div>
+            </button>
+          </div>
+
+      {/* Collapsible Finished / Errored Login History at Bottom */}
+      {finishedFlows.length > 0 && (
+        <div className="rounded-xl border border-slate-800/90 bg-[#0b101b]">
+          <div
+            role="button"
+            tabIndex={0}
+            onClick={() => setHistoryExpanded((v) => !v)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                setHistoryExpanded((v) => !v);
+              }
+            }}
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2.5 text-xs cursor-pointer select-none hover:bg-slate-900/40 rounded-xl transition"
+          >
+            <div className="flex flex-wrap items-center gap-2">
+              {historyExpanded ? (
+                <ChevronUp className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              ) : (
+                <ChevronDown className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+              )}
+              <span className="font-medium text-slate-200">
+                已结束桌面任务记录 ({finishedFlows.length})
+              </span>
+              {finishedStats.ok > 0 && (
+                <span className="rounded border border-emerald-500/45 bg-emerald-500/15 px-1.5 py-0.2 text-[10px] font-medium text-emerald-200">
+                  成功 {finishedStats.ok}
+                </span>
+              )}
+              {finishedStats.err > 0 && (
+                <span className="rounded border border-rose-500/50 bg-rose-500/15 px-1.5 py-0.2 text-[10px] font-medium text-rose-200">
+                  异常/失败 {finishedStats.err}
+                </span>
+              )}
+              {finishedStats.other > 0 && (
+                <span className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.2 text-[10px] text-slate-300">
+                  已关闭/取消 {finishedStats.other}
+                </span>
+              )}
+              <span className="text-[10.5px] text-slate-500">
+                已完成或失败项自动移至此折叠区，保持上方桌面整洁
+              </span>
+            </div>
+            <div className="flex items-center gap-2" onClick={(e) => e.stopPropagation()}>
+              <ActionBtn
+                size="xs"
+                loading={clearingFinished}
+                onClick={clearFinishedFlows}
+                title="清空所有已结束的历史记录"
+              >
+                <Trash2 className="h-3 w-3" /> 清空记录
+              </ActionBtn>
+              <button
+                type="button"
+                onClick={() => setHistoryExpanded((v) => !v)}
+                className="rounded border border-slate-700 bg-slate-900/70 px-2 py-0.5 text-[10.5px] text-slate-300 hover:text-white"
+              >
+                {historyExpanded ? '收起' : '展开查看'}
+              </button>
+            </div>
+          </div>
+
+          {historyExpanded && (
+            <div className="border-t border-slate-800/80 px-4 py-3 space-y-2">
+              {finishedFlows.map((fl) => {
+                const badge = getFinishedBadge(fl);
+                const showLogs = !!expandedLogIds[fl.flow_id];
+                const detailText = fl.state === 'verified'
+                  ? (fl.verify_detail || '已核验并写回账号池')
+                  : (fl.error || fl.timed_out_banner || fl.human_banner || fl.verify_detail || (fl.teardown_reason ? `结束原因: ${fl.teardown_reason}` : ''));
+                const doneTime = fmtFlowTime(fl.finished_at || fl.updated_at);
+                return (
+                  <div key={fl.flow_id} className={`rounded-lg border px-3 py-2 text-xs space-y-1.5 ${badge.cardCls}`}>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2 min-w-0">
+                        {fl.state === 'verified' ? (
+                          <CheckCircle2 className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
+                        ) : isErroredFlow(fl) ? (
+                          <XCircle className="h-3.5 w-3.5 text-rose-300 shrink-0" />
+                        ) : (
+                          <AlertTriangle className="h-3.5 w-3.5 text-slate-400 shrink-0" />
+                        )}
+                        <span className="font-semibold text-slate-200">
+                          {fl.platform_label || fl.platform} · {fl.pool}/{fl.account}
+                        </span>
+                        {fl.email && <span className="font-mono text-[10.5px] text-slate-400">{fl.email}</span>}
+                        <span className={`rounded border px-1.5 py-0.2 text-[10px] font-medium ${badge.cls}`}>
+                          {badge.label}
+                        </span>
+                        {fl.kaggle_username && (
+                          <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.2 font-mono text-[10px] text-cyan-200">
+                            @{fl.kaggle_username}{fl.api_token_ok ? ' · API 200' : ''}
+                          </span>
+                        )}
+                        {doneTime && (
+                          <span className="font-mono text-[10px] text-slate-500">{doneTime}</span>
+                        )}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        {onNavigatePool && (
+                          <ActionBtn size="xs" onClick={() => onNavigatePool(fl.pool)}>
+                            <ArrowLeft className="h-3 w-3" /> 返回 {fl.pool}
+                          </ActionBtn>
+                        )}
+                        {Array.isArray(fl.logs) && fl.logs.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => setExpandedLogIds((prev) => ({ ...prev, [fl.flow_id]: !prev[fl.flow_id] }))}
+                            className="inline-flex items-center gap-0.5 rounded border border-slate-700 bg-slate-900/70 px-1.5 py-0.5 text-[10px] text-slate-300 hover:text-white"
+                          >
+                            {showLogs ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />} 日志
+                          </button>
+                        )}
+                        <ActionBtn
+                          size="xs"
+                          loading={actionBusyId === `${fl.flow_id}:dismiss`}
+                          onClick={() => runFlowAction(fl, 'dismiss')}
+                          title="从列表中移除此记录"
+                        >
+                          <X className="h-3 w-3" /> 移除
+                        </ActionBtn>
+                      </div>
+                    </div>
+                    {detailText && (
+                      <div className={`text-[11px] font-mono break-words ${fl.state === 'verified' ? 'text-emerald-200/90' : (isErroredFlow(fl) ? 'text-rose-200/90' : 'text-slate-400')}`}>
+                        {detailText}
+                      </div>
+                    )}
+                    {showLogs && Array.isArray(fl.logs) && fl.logs.length > 0 && (
+                      <div className="max-h-32 overflow-y-auto rounded-lg border border-slate-800 bg-[#060911] p-2 font-mono text-[10px] text-slate-300 space-y-0.5">
+                        {fl.logs.map((line, i) => (
+                          <div key={i}>{line}</div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+        </div>
+      )}
+
+      {/* VIEW 2: Device List Under Selected Remote Plugin */}
+      {isPluginListView && (
+        <div className="mx-auto max-w-6xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 pb-3">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <button
+                type="button"
+                onClick={goRemoteHome}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:bg-slate-800/80"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                返回远程桌面主页
+              </button>
+              <span className="hidden text-xs text-slate-500 sm:inline">远程桌面 /</span>
+              <span className="text-sm font-semibold text-slate-100">{activePluginMeta?.short_label || selectedPlugin}</span>
+              <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                <ShieldCheck className="h-3 w-3" /> 官方插件
+              </span>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {selectedPlugin === 'cloud-desktop' && (
+                <>
+                  <ActionBtn size="xs" variant="primary" loading={startingDisplay} onClick={startDisplay98}>
+                    <Play className="h-3 w-3" /> 确保 :98 桌面就绪
+                  </ActionBtn>
+                  <ActionBtn size="xs" onClick={() => setQuickLaunchOpen((v) => !v)}>
+                    <Zap className="h-3 w-3 text-cyan-300" /> 快速发起登录
+                  </ActionBtn>
+                  <ActionBtn size="xs" onClick={loadSessions}>
+                    <RefreshCw className="h-3 w-3" /> 刷新会话 ({sessions.length})
+                  </ActionBtn>
+                </>
+              )}
+              {selectedPlugin === 'virtual-phone' && (
+                <ActionBtn size="xs" onClick={loadAndroidStatus}>
+                  <RefreshCw className="h-3 w-3" /> 刷新虚拟手机
+                </ActionBtn>
+              )}
+              {selectedPlugin === 'physical-phone' && (
+                <ActionBtn size="xs" onClick={() => loadPhones(true)}>
+                  <RefreshCw className="h-3 w-3" /> 刷新真机
+                </ActionBtn>
+              )}
+            </div>
+          </div>
+
+          {/* 2A: Virtual Phones List */}
+          {selectedPlugin === 'virtual-phone' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                {/* Primary Minimal Recovery Redroid Phone Card */}
+                <div className="flex flex-col justify-between gap-4 rounded-2xl border border-amber-500/35 bg-[#0d1424] p-4">
+                  <div className="space-y-2">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-2.5">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-300">
+                          <Smartphone className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="text-sm font-semibold text-slate-100">极简手机 (Redroid 13)</div>
+                          <div className="font-mono text-[10.5px] text-slate-400">:15556 · 恢复/Gmail专用</div>
+                        </div>
+                      </div>
+                      <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                        androidStatus?.emulator_online ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400'
+                      }`}>
+                        {androidStatus?.emulator_online ? `在线 · ${androidStatus.anon_mb || androidStatus.memory_mb || 0}MB` : '休眠中'}
+                      </span>
+                    </div>
+                    {androidStatus?.active_chrome_session?.email && (
+                      <div className="truncate rounded-lg border border-slate-800 bg-[#080d18] px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
+                        当前固化: {androidStatus.active_chrome_session.email}
+                      </div>
+                    )}
+                  </div>
+                  <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
+                    <span className="text-[11px] text-slate-400">已存快照 {(androidStatus?.saved_chrome_sessions || []).length} 个</span>
+                    <button
+                      type="button"
+                      onClick={() => openDevice('virtual-phone', 'emulator', '极简手机 (Redroid 13)', ':15556')}
+                      className="inline-flex items-center gap-1 rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+                    >
+                      进入远程画面 →
+                    </button>
+                  </div>
+                </div>
+
+                {/* Social Cloud Phone Container Cards */}
+                {emulatorTargets.map((et) => (
+                  <div key={et.target} className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-500/30 bg-[#0d1424] p-4">
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+                            <Smartphone className="h-5 w-5" />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-semibold text-slate-100">{et.name}</div>
+                            <div className="font-mono text-[10.5px] text-slate-400">{et.platform_label || et.platform} · 代理 :{et.proxy_port}</div>
+                          </div>
+                        </div>
+                        <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
+                          et.container_state === 'paused' ? 'border-amber-500/40 bg-amber-500/15 text-amber-200' : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                        }`}>
+                          {et.container_state === 'paused' ? '已冻结' : `在线 · ${et.memory_mb || 0}MB`}
+                        </span>
+                      </div>
+                      {et.handle && (
+                        <div className="truncate text-[11px] text-slate-400">账号标识: <span className="text-slate-200">{et.handle}</span></div>
+                      )}
+                    </div>
+                    <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
+                      <span className="font-mono text-[10.5px] text-slate-500">ADB :{et.adb_port || '-'}</span>
+                      <button
+                        type="button"
+                        onClick={() => openDevice('virtual-phone', et.target, et.name, `${et.platform_label || et.platform} · :${et.proxy_port}`)}
+                        className="inline-flex items-center gap-1 rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+                      >
+                        进入远程画面 →
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Keep full existing Minimal Android quick operations bar */}
         {/* Minimal Android (Redroid 13) Status & Controls */}
         <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#080d18] px-3 py-2 text-[11px]">
           <div className="flex flex-wrap items-center gap-2">
@@ -1101,6 +1592,35 @@ export default function RemoteDesktopTab({
             </ActionBtn>
           </div>
         </div>
+
+            </div>
+          )}
+
+          {/* 2B: Physical Phones List & Pairing Controls */}
+          {selectedPlugin === 'physical-phone' && (
+            <div className="space-y-4">
+              {connectedPhones.length > 0 && (
+                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
+                  {connectedPhones.map((ph) => (
+                    <div key={ph.id} className="flex flex-col justify-between gap-3 rounded-2xl border border-cyan-500/35 bg-[#0d1424] p-4">
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate text-sm font-semibold text-slate-100">{ph.alias || ph.model || ph.id}</span>
+                          <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">已连接</span>
+                        </div>
+                        <div className="font-mono text-[11px] text-slate-400">{ph.serial || ph.id}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => openDevice('physical-phone', ph.target || `phone:${ph.id}`, ph.alias || ph.model || ph.id, ph.serial || '')}
+                        className="inline-flex w-full items-center justify-center gap-1 rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+                      >
+                        进入远程投屏 →
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              )}
         {/* Personal Phone Direct Control (Tailscale Wireless Debugging + scrcpy + scrcpy-mcp) */}
         <div className="rounded-lg border border-cyan-500/25 bg-[#080f1d] p-3 text-[11px] space-y-2.5">
           <div className="flex flex-wrap items-center justify-between gap-2">
@@ -1392,27 +1912,73 @@ export default function RemoteDesktopTab({
           )}
         </div>
 
-        {emulatorTargets.length > 0 && (
-          <div className="flex flex-wrap items-center gap-1.5 rounded-lg border border-emerald-500/25 bg-emerald-950/15 px-3 py-1.5 text-[11px]">
-            <span className="font-medium text-emerald-300">已拉起隔离社媒手机:</span>
-            {emulatorTargets.map((et) => (
-              <button
-                key={et.target}
-                type="button"
-                onClick={() => setTarget(et.target)}
-                className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 transition ${target === et.target ? 'border-emerald-400 bg-emerald-500/25 text-emerald-100 font-semibold' : 'border-slate-700 bg-[#080d18] text-slate-300 hover:border-emerald-500/50'}`}
-              >
-                <Smartphone className="h-3 w-3 text-emerald-400" />
-                <span>{et.name}</span>
-                <span className="text-slate-400">({et.platform_label || et.platform} · :{et.proxy_port})</span>
-                <span className={et.container_state === 'paused' ? 'text-amber-300' : 'text-emerald-300'}>
-                  {et.container_state === 'paused' ? '冻结' : `${et.memory_mb || 0}MB`}
-                </span>
-              </button>
-            ))}
-          </div>
-        )}
 
+            </div>
+          )}
+
+          {/* 2C: Cloud Host & Bot Virtual Desktops List */}
+          {selectedPlugin === 'cloud-desktop' && (
+            <div className="space-y-4">
+              <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
+                <div className="flex flex-col justify-between gap-3 rounded-2xl border border-emerald-500/35 bg-[#0d1424] p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+                        <Monitor className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-slate-100">账号恢复桌面 (:98)</div>
+                        <div className="text-[11px] text-slate-400">Chromium + Automa 自动登录与 2FA 接管桌面</div>
+                      </div>
+                    </div>
+                    <span className="rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-300">
+                      {sessions.length} 会话 · {activeFlows.length} 任务
+                    </span>
+                  </div>
+                  <div className="flex justify-end border-t border-slate-800/80 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => openDevice('cloud-desktop', 'recovery', '账号恢复桌面 (:98)', '自动登录与人工接管')}
+                      className="inline-flex items-center gap-1 rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+                    >
+                      进入远程桌面 →
+                    </button>
+                  </div>
+                </div>
+
+                <div className="flex flex-col justify-between gap-3 rounded-2xl border border-slate-800 bg-[#0d1424] p-4">
+                  <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-center gap-3">
+                      <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-700 bg-slate-800/80 text-slate-200">
+                        <Monitor className="h-5 w-5" />
+                      </div>
+                      <div>
+                        <div className="text-sm font-semibold text-slate-100">雷神物理桌面 (:0)</div>
+                        <div className="text-[11px] text-slate-400">直接查看与操作雷神主机真实物理屏幕</div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex justify-end border-t border-slate-800/80 pt-3">
+                    <button
+                      type="button"
+                      onClick={() => openDevice('cloud-desktop', 'display0', '雷神物理桌面 (:0)', '主机真实屏幕')}
+                      className="inline-flex items-center gap-1 rounded-xl bg-cyan-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+                    >
+                      进入物理桌面 →
+                    </button>
+                  </div>
+                </div>
+              </div>
+
+              <BotDesktopMatrixCard
+                isActive={isActive && isPluginListView}
+                currentTarget={target}
+                onSelectTarget={(t) => openDevice('cloud-desktop', t, t, 'Bot 虚拟桌面')}
+                notify={notify}
+              />
+
+              {(activeFlows.length > 0 || sessions.length > 0) && (
+                <div className="space-y-3 rounded-2xl border border-slate-800 bg-[#0e1422] p-4">
         {/* Active 5-step Auto-Login Flows & Human Takeover Banners */}
         {activeFlows.length > 0 && (
           <div className="space-y-2.5">
@@ -1730,24 +2296,11 @@ export default function RemoteDesktopTab({
             })}
           </div>
         )}
-      </div>
 
-      {/* Dual-Host Per-Bot Virtual Desktop Navigator */}
-      <BotDesktopMatrixCard
-        isActive={isActive}
-        currentTarget={target}
-        onSelectTarget={setTarget}
-        notify={notify}
-      />
-
-      {/* Live Remote Desktop Stream */}
-      <RemoteDesktopViewer
-        active={isActive}
-        target={target}
-        defaultPreset="fast"
-        tall
-        onTargetChange={setTarget}
-      />
+                </div>
+              )}
+            </div>
+          )}
 
       {/* Collapsible Finished / Errored Login History at Bottom */}
       {finishedFlows.length > 0 && (
@@ -1889,6 +2442,558 @@ export default function RemoteDesktopTab({
               })}
             </div>
           )}
+        </div>
+      )}
+        </div>
+      )}
+
+      {/* VIEW 3: Focused Single-Device Live Remote Stream (Maximum Screen Space!) */}
+      {isViewerMode && (
+        <div className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-800/90 pb-2.5">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <button
+                type="button"
+                onClick={() => setActiveDevice(null)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:bg-slate-800/80"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                返回{activePluginMeta?.short_label || '设备'}列表
+              </button>
+              <button
+                type="button"
+                onClick={goRemoteHome}
+                className="rounded-xl border border-slate-800 px-2.5 py-1.5 text-xs text-slate-400 hover:border-slate-700 hover:text-slate-200"
+              >
+                主页
+              </button>
+              <span className="truncate text-sm font-semibold text-slate-100">{activeDevice?.title || target}</span>
+              <code className="rounded bg-slate-900 px-2 py-0.5 font-mono text-[10.5px] text-cyan-200">{target}</code>
+            </div>
+            <div className="flex items-center gap-2">
+              {activeDevice?.pluginId === 'cloud-desktop' && (
+                <ActionBtn size="xs" onClick={() => setQuickLaunchOpen((v) => !v)}>
+                  <Zap className="h-3 w-3 text-cyan-300" /> 快速发起
+                </ActionBtn>
+              )}
+              <ActionBtn size="xs" onClick={loadSessions}>
+                <RefreshCw className="h-3 w-3" /> 刷新会话
+              </ActionBtn>
+            </div>
+          </div>
+
+          {activeDevice?.pluginId === 'virtual-phone' && target === 'emulator' && (
+            <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-2">
+        {/* Minimal Android (Redroid 13) Status & Controls */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#080d18] px-3 py-2 text-[11px]">
+          <div className="flex flex-wrap items-center gap-2">
+            <Smartphone className="h-3.5 w-3.5 text-amber-300 shrink-0" />
+            <span className="font-medium text-slate-200">极简手机 (Redroid 13)</span>
+            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.emulator_online ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400'}`}>
+              {androidStatus?.emulator_online
+                ? `在线 · ${androidStatus.anon_mb ? `${androidStatus.anon_mb}MB` : `${androidStatus.memory_mb || 0}MB`} 内存`
+                : '已停机 (0MB 内存)'}
+            </span>
+            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.chrome_installed ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200' : 'border-slate-700 bg-slate-900 text-slate-400'}`}>
+              手机Chrome: {androidStatus?.chrome_installed ? '已就绪' : (androidStatus?.emulator_online ? '待安装' : '停机待启')}
+            </span>
+            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.gms_installed && androidStatus?.gmail_installed ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200' : (androidStatus?.gms_installed ? 'border-amber-500/40 bg-amber-500/15 text-amber-200' : 'border-slate-700 bg-slate-900 text-slate-400')}`}>
+              GMS+Gmail: {androidStatus?.gms_installed && androidStatus?.gmail_installed ? '已就绪' : (androidStatus?.gms_installed ? 'GMS就绪' : (androidStatus?.emulator_online ? '待安装' : '停机待启'))}
+            </span>
+            {(androidStatus?.active_chrome_session?.email || androidStatus?.active_chrome_session?.account) && (
+              <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
+                已固化手机态: {androidStatus.active_chrome_session.email || `${androidStatus.active_chrome_session.pool}/${androidStatus.active_chrome_session.account}`} (:{androidStatus.active_chrome_session.proxy_port || 7890})
+              </span>
+            )}
+            {Array.isArray(androidStatus?.saved_chrome_sessions) && androidStatus.saved_chrome_sessions.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                <span className="text-[10px] text-slate-400">切换已固化:</span>
+                {androidStatus.saved_chrome_sessions.slice(0, 6).map((sv) => {
+                  const isAct = androidStatus?.active_chrome_session?.key === sv.key;
+                  const lbl = sv.email || (sv.pool ? `${sv.pool}/${sv.account}` : sv.account) || sv.key;
+                  return (
+                    <button
+                      key={sv.key}
+                      type="button"
+                      disabled={Boolean(mobileBusy)}
+                      onClick={() => restoreMobileSession(sv.key)}
+                      title={`恢复固化账号 ${lbl} (${sv.cookie_count || 0} Cookie · :${sv.proxy_port || 7890})`}
+                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
+                        isAct
+                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100'
+                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-400/60 hover:text-amber-100'
+                      }`}
+                    >
+                      {mobileBusy === `restore:${sv.key}` ? '切换中...' : lbl}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {!androidStatus?.emulator_online ? (
+              <ActionBtn size="xs" variant="primary" loading={mobileBusy === 'launch'} onClick={launchMinimalPhone}>
+                <Play className="h-3 w-3" /> 启动极简手机
+              </ActionBtn>
+            ) : (
+              <>
+                <ActionBtn size="xs" onClick={() => setTarget('emulator')}>
+                  <Smartphone className="h-3 w-3" /> 切到手机画面
+                </ActionBtn>
+                <ActionBtn size="xs" variant="warning" loading={mobileBusy === 'capture'} onClick={captureMobileSession} title="采集当前手机 Chrome 里的登录 Cookie 与存储并永久固化保存">
+                  <Save className="h-3 w-3" /> 固化当前手机
+                </ActionBtn>
+                <ActionBtn size="xs" variant="success" loading={mobileBusy === 'app:gmail'} onClick={() => launchAndroidApp('gmail')} title="在容器手机里打开官方 Gmail App">
+                  <Globe className="h-3 w-3" /> 打开 Gmail
+                </ActionBtn>
+                <ActionBtn size="xs" variant="primary" loading={mobileBusy === 'app:add_google_account'} onClick={() => launchAndroidApp('add_google_account')} title="在容器手机里通过 GMS 登录 Google 系统账号（可接 Google Prompt 推送）">
+                  <KeyRound className="h-3 w-3" /> 添加Google账号
+                </ActionBtn>
+                <ActionBtn size="xs" variant="danger" loading={mobileBusy === 'stop'} onClick={stopMinimalPhone} title="停机前自动刷盘固化 Chrome 数据并释放内存">
+                  <Power className="h-3 w-3" /> 停机省内存
+                </ActionBtn>
+              </>
+            )}
+            <ActionBtn size="xs" onClick={loadAndroidStatus}>
+              <RefreshCw className="h-3 w-3" />
+            </ActionBtn>
+          </div>
+        </div>
+
+            </div>
+          )}
+
+          {activeDevice?.pluginId === 'cloud-desktop' && (activeFlows.length > 0 || sessions.length > 0) && (
+            <div className="space-y-2">
+        {/* Active 5-step Auto-Login Flows & Human Takeover Banners */}
+        {activeFlows.length > 0 && (
+          <div className="space-y-2.5">
+            {activeFlows.map((fl) => {
+              const isHuman = fl.state === 'needs_human';
+              const isVerified = fl.state === 'verified';
+              const isRunning = fl.state === 'starting_desktop' || fl.state === 'auto_stepping' || fl.state === 'verifying';
+              const linkedSess = flowBySessionId.get(fl.session_id) || null;
+              const stepIdx = isVerified ? 5 : Number(fl.step_index || 1);
+              const showLogs = !!expandedLogIds[fl.flow_id];
+              const frameCls = isHuman
+                ? 'border-amber-500/65 bg-amber-500/10'
+                : isVerified
+                  ? 'border-emerald-500/55 bg-emerald-500/10'
+                  : 'border-cyan-500/45 bg-cyan-500/5';
+              return (
+                <div key={fl.flow_id} className={`rounded-xl border p-3 text-xs space-y-2.5 ${frameCls}`}>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      {isHuman ? (
+                        <AlertTriangle className="h-4 w-4 text-amber-300 shrink-0" />
+                      ) : isVerified ? (
+                        <CheckCircle2 className="h-4 w-4 text-emerald-300 shrink-0" />
+                      ) : (
+                        <Loader2 className="h-4 w-4 animate-spin text-cyan-300 shrink-0" />
+                      )}
+                      <span className="font-semibold text-slate-100">
+                        {fl.platform_label || fl.platform} · {fl.pool}/{fl.account}
+                      </span>
+                      {fl.email && <span className="font-mono text-[11px] text-slate-300">{fl.email}</span>}
+                      {fl.gmail_warmup_enabled && (
+                        <span className={`rounded border px-1.5 py-0.2 text-[10px] font-medium ${
+                          fl.gmail_warmup_done
+                            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                            : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200'
+                        }`}>
+                          {fl.gmail_warmup_done ? 'Tab 1 Gmail 在线 → Tab 2 目标页' : 'Tab 1: 校验 Gmail 登录态'}
+                        </span>
+                      )}
+                      {isVerified && fl.keep_open && (
+                        <span className="rounded border border-emerald-400/55 bg-emerald-500/20 px-1.5 py-0.2 text-[10px] font-medium text-emerald-200">
+                          已完成登录并保持窗口开启（可直接使用）
+                        </span>
+                      )}
+                      {isHuman && fl.human_reason_code && (
+                        <span className="rounded border border-amber-400/60 bg-amber-500/20 px-1.5 py-0.2 text-[10px] font-semibold text-amber-100">
+                          需要人工: {REASON_LABELS[fl.human_reason_code] || fl.human_reason_code}
+                        </span>
+                      )}
+                      {fl.kaggle_username && (
+                        <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.2 font-mono text-[10px] text-cyan-200">
+                          @{fl.kaggle_username}{fl.api_token_ok ? ' · API 200' : ''}
+                        </span>
+                      )}
+                      {fl.oauth_status && (
+                        <span className={`rounded border px-1.5 py-0.2 font-mono text-[10px] ${
+                          fl.oauth_status === 'succeeded' ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                            : (fl.oauth_status === 'failed' || fl.oauth_status === 'probe_failed' || fl.oauth_status === 'account_mismatch') ? 'border-rose-500/50 bg-rose-500/15 text-rose-200'
+                              : 'border-cyan-500/45 bg-cyan-500/15 text-cyan-200'
+                        }`}>
+                          OAuth: {
+                            fl.oauth_status === 'waiting_oauth' ? '等待授权'
+                              : fl.oauth_status === 'exchanging' ? '换票校验中'
+                                : fl.oauth_status === 'succeeded' ? '授权且校验通过'
+                                  : fl.oauth_status === 'probe_failed' ? `校验未通过${fl.oauth_error_code ? ` (${fl.oauth_error_code})` : ''}`
+                                    : fl.oauth_status === 'account_mismatch' ? '账号不匹配'
+                                      : fl.oauth_status === 'failed' ? '授权失败' : fl.oauth_status
+                          }
+                        </span>
+                      )}
+                      {fl.proxy_url && (
+                        <span className="font-mono text-[10px] text-slate-400">
+                          代理 {fl.proxy_url.replace('http://127.0.0.1:', ':')}
+                        </span>
+                      )}
+                      {!TERMINAL_STATES.has(fl.state) && (
+                        <span className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900/70 px-1.5 py-0.2 font-mono text-[10px] text-slate-300">
+                          <Clock className="h-2.5 w-2.5" /> 空闲回收 {fmtCountdown(fl.idle_remaining_sec)}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1">
+                      {!TERMINAL_STATES.has(fl.state) && (
+                        <>
+                          <ActionBtn size="xs" variant="success" loading={actionBusyId === `${fl.flow_id}:verify_now`} onClick={() => runFlowAction(fl, 'verify_now')}>
+                            <CheckCircle2 className="h-3 w-3" /> 我已完成，立即核验
+                          </ActionBtn>
+                          {isHuman ? (
+                            <ActionBtn size="xs" variant="primary" loading={actionBusyId === `${fl.flow_id}:resume`} onClick={() => runFlowAction(fl, 'resume')}>
+                              <Bot className="h-3 w-3" /> 继续自动步进
+                            </ActionBtn>
+                          ) : (
+                            <ActionBtn size="xs" loading={actionBusyId === `${fl.flow_id}:pause`} onClick={() => runFlowAction(fl, 'pause')}>
+                              <Pause className="h-3 w-3" /> 暂停接管
+                            </ActionBtn>
+                          )}
+                          <ActionBtn size="xs" onClick={() => runFlowAction(fl, 'focus')} loading={actionBusyId === `${fl.flow_id}:focus`}>
+                            置顶窗口
+                          </ActionBtn>
+                          <ActionBtn
+                            size="xs"
+                            variant="warning"
+                            loading={mobileBusy === `import:${fl.pool}:${fl.account || fl.email}`}
+                            onClick={() => importToMobileChrome({
+                              pool: fl.pool,
+                              account: fl.account,
+                              email: fl.email || '',
+                              platform: fl.platform || '',
+                              flowId: fl.flow_id || '',
+                              url: (fl.current_url && !fl.current_url.includes('accounts.google.com') && !fl.current_url.includes('mail.google.com')) ? fl.current_url : (fl.target_url || ''),
+                            })}
+                            title="从当前登录流实时同步 Cookie/存储 并固化到手机模拟器 Chrome"
+                          >
+                            <Smartphone className="h-3 w-3" /> 手机Chrome
+                          </ActionBtn>
+                          {fl.platform === 'antigravity' && fl.oauth_auth_url && (
+                            <ActionBtn size="xs" variant="primary" onClick={() => runFlowAction(fl, 'navigate', { url: fl.oauth_auth_url })} loading={actionBusyId === `${fl.flow_id}:navigate`}>
+                              <ExternalLink className="h-3 w-3" /> 打开 OAuth 授权页
+                            </ActionBtn>
+                          )}
+                          {linkedSess?.email && (
+                            <ActionBtn size="xs" onClick={() => runFlowAction(fl, 'email')} loading={actionBusyId === `${fl.flow_id}:email`}>
+                              填邮箱
+                            </ActionBtn>
+                          )}
+                          {linkedSess?.has_password && (
+                            <ActionBtn size="xs" variant="primary" onClick={() => runFlowAction(fl, 'password')} loading={actionBusyId === `${fl.flow_id}:password`}>
+                              <KeyRound className="h-3 w-3" /> 填密码
+                            </ActionBtn>
+                          )}
+                          {linkedSess?.has_totp && (
+                            <ActionBtn size="xs" variant="success" onClick={() => runFlowAction(fl, 'totp')} loading={actionBusyId === `${fl.flow_id}:totp`}>
+                              <Lock className="h-3 w-3" /> 填2FA
+                            </ActionBtn>
+                          )}
+                          <ActionBtn size="xs" variant="danger" loading={actionBusyId === `${fl.flow_id}:cancel`} onClick={() => runFlowAction(fl, 'cancel')}>
+                            <X className="h-3 w-3" /> 取消并关闭
+                          </ActionBtn>
+                        </>
+                      )}
+                      {isVerified && onNavigatePool && (
+                        <ActionBtn size="xs" variant="success" onClick={() => onNavigatePool(fl.pool)}>
+                          <ArrowLeft className="h-3 w-3" /> 返回 {fl.pool}
+                        </ActionBtn>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => setExpandedLogIds((prev) => ({ ...prev, [fl.flow_id]: !prev[fl.flow_id] }))}
+                        className="inline-flex items-center gap-0.5 rounded border border-slate-700 bg-slate-900/70 px-1.5 py-0.5 text-[10px] text-slate-300 hover:text-white"
+                      >
+                        {showLogs ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />} 日志
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* 5-step progress rail */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {FLOW_STEPS.map((st, idx) => {
+                      const pos = idx + 1;
+                      const active = !isVerified && fl.state === st.key;
+                      const done = isVerified || pos < stepIdx;
+                      const cls = active
+                        ? (isHuman ? 'border-amber-400 bg-amber-500/25 text-amber-100' : 'border-cyan-400 bg-cyan-500/25 text-cyan-100')
+                        : done
+                          ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                          : 'border-slate-800 bg-slate-900/60 text-slate-500';
+                      return (
+                        <span key={st.key} className={`rounded-md border px-2 py-0.5 text-[10px] font-medium ${cls}`}>
+                          {(st.key === 'auto_teardown' && fl.keep_open) ? '5. 登录保持开启' : st.label}
+                        </span>
+                      );
+                    })}
+                    {isRunning && <span className="text-[10px] text-cyan-300">后台自动推进中...</span>}
+                  </div>
+
+                  {isHuman && fl.human_banner && (
+                    <div className={`rounded-lg border px-3 py-2 text-[11.5px] whitespace-pre-wrap break-words ${fl.oauth_status === 'probe_failed' ? 'border-rose-500/55 bg-rose-950/50 text-rose-100' : 'border-amber-400/50 bg-amber-950/50 text-amber-100'}`}>
+                      {fl.human_banner}
+                      {(fl.oauth_validation_url || fl.oauth_appeal_url) && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-2">
+                          {fl.oauth_validation_url && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <ActionBtn size="xs" variant="warning" onClick={() => runFlowAction(fl, 'navigate', { url: fl.oauth_validation_url })} loading={actionBusyId === `${fl.flow_id}:navigate`}>
+                                在远程桌面打开 Google 验证
+                              </ActionBtn>
+                              <a href={fl.oauth_validation_url} target="_blank" rel="noreferrer" className="text-[10px] text-slate-400 hover:text-slate-200" title="仅在本地浏览器打开（无服务器登录态/代理）">
+                                ↗
+                              </a>
+                            </span>
+                          )}
+                          {fl.oauth_appeal_url && (
+                            <span className="inline-flex items-center gap-1.5">
+                              <ActionBtn size="xs" variant="danger" onClick={() => runFlowAction(fl, 'navigate', { url: fl.oauth_appeal_url })} loading={actionBusyId === `${fl.flow_id}:navigate`}>
+                                在远程桌面打开 ToS 申诉
+                              </ActionBtn>
+                              <a href={fl.oauth_appeal_url} target="_blank" rel="noreferrer" className="text-[10px] text-slate-400 hover:text-slate-200" title="仅在本地浏览器打开（无服务器登录态/代理）">
+                                ↗
+                              </a>
+                            </span>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                  {(fl.verify_detail || fl.error) && (
+                    <div className={`text-[11px] font-mono ${isVerified ? 'text-emerald-200' : (fl.error ? 'text-rose-300' : 'text-slate-300')}`}>
+                      {fl.verify_detail || fl.error}
+                    </div>
+                  )}
+                  {showLogs && Array.isArray(fl.logs) && fl.logs.length > 0 && (
+                    <div className="max-h-36 overflow-y-auto rounded-lg border border-slate-800 bg-[#060911] p-2 font-mono text-[10px] text-slate-300 space-y-0.5">
+                      {fl.logs.map((line, i) => (
+                        <div key={i}>{line}</div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+        {/* Active Opened Account Sessions */}
+        {sessions.length > 0 && (
+          <div className="space-y-2">
+            {sessions.map((sess) => {
+              const badge = LOGIN_HINT_BADGE[sess.login_hint] || LOGIN_HINT_BADGE.loaded;
+              const links = QUICK_URLS_BY_POOL[sess.pool] || [];
+              return (
+                <div
+                  key={sess.session_id}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan-500/35 bg-[#080d18] px-3 py-2 text-xs"
+                >
+                  <div className="min-w-0 flex-1 space-y-0.5">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="font-semibold text-cyan-200">{sess.pool} / {sess.account}</span>
+                      {sess.email && <span className="font-mono text-[11px] text-slate-300">{sess.email}</span>}
+                      <span className={`rounded border px-1.5 py-0.2 text-[10px] font-medium ${sess.verified_open ? 'border-emerald-500/50 bg-emerald-500/20 text-emerald-200' : badge.cls}`}>
+                        {sess.verified_open ? '已自动登录并保持开启（可直接使用）' : badge.label}
+                      </span>
+                      {sess.cloned_readonly && (
+                        <span className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.2 text-[10px] text-amber-200">
+                          <ShieldAlert className="h-3 w-3" /> 只读镜像预览 (桥接Chrome运行中)
+                        </span>
+                      )}
+                      {sess.proxy_url && (
+                        <span className="font-mono text-[10px] text-slate-400">代理: {sess.proxy_url.replace('http://127.0.0.1:', ':')}</span>
+                      )}
+                    </div>
+                    <div className="truncate font-mono text-[10.5px] text-slate-400" title={sess.current_url || sess.url}>
+                      当前页: {sess.page_title ? `${sess.page_title} · ` : ''}{sess.current_url || sess.url}
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1">
+                    <ActionBtn size="xs" onClick={() => runSessionAction(sess, 'focus')} loading={actionBusyId === `${sess.session_id}:focus`}>
+                      置顶窗口
+                    </ActionBtn>
+                    <ActionBtn
+                      size="xs"
+                      variant="warning"
+                      loading={mobileBusy === `import:${sess.pool}:${sess.account || sess.email}`}
+                      onClick={() => importToMobileChrome({
+                        pool: sess.pool,
+                        account: sess.account,
+                        email: sess.email || '',
+                        platform: sess.platform || '',
+                        sessionId: sess.session_id || '',
+                        url: (sess.current_url && !sess.current_url.includes('accounts.google.com') && !sess.current_url.includes('mail.google.com')) ? sess.current_url : (sess.url || ''),
+                      })}
+                      title="从当前打开窗口实时同步 Cookie/存储 并固化到手机模拟器 Chrome"
+                    >
+                      <Smartphone className="h-3 w-3" /> 手机Chrome
+                    </ActionBtn>
+                    {links.map((lk) => (
+                      <ActionBtn
+                        key={lk.url}
+                        size="xs"
+                        onClick={() => runSessionAction(sess, 'navigate', { url: lk.url })}
+                        loading={actionBusyId === `${sess.session_id}:navigate`}
+                      >
+                        <Globe className="h-3 w-3" /> {lk.label}
+                      </ActionBtn>
+                    ))}
+                    {sess.email && (
+                      <ActionBtn size="xs" onClick={() => runSessionAction(sess, 'email')} loading={actionBusyId === `${sess.session_id}:email`}>
+                        填邮箱
+                      </ActionBtn>
+                    )}
+                    {sess.has_password && (
+                      <ActionBtn size="xs" variant="primary" onClick={() => runSessionAction(sess, 'password')} loading={actionBusyId === `${sess.session_id}:password`}>
+                        <KeyRound className="h-3 w-3" /> 填密码
+                      </ActionBtn>
+                    )}
+                    {sess.has_totp && (
+                      <ActionBtn size="xs" variant="success" onClick={() => runSessionAction(sess, 'totp')} loading={actionBusyId === `${sess.session_id}:totp`}>
+                        <Lock className="h-3 w-3" /> 填2FA
+                      </ActionBtn>
+                    )}
+                    {!sess.cloned_readonly && (
+                      <ActionBtn size="xs" variant="success" onClick={() => runSessionAction(sess, 'save')} loading={actionBusyId === `${sess.session_id}:save`}>
+                        <Save className="h-3 w-3" /> 保存状态
+                      </ActionBtn>
+                    )}
+                    {onNavigatePool && (
+                      <ActionBtn size="xs" onClick={() => onNavigatePool(sess.pool)}>
+                        <ArrowLeft className="h-3 w-3" /> 返回 {sess.pool}
+                      </ActionBtn>
+                    )}
+                    <ActionBtn size="xs" variant="danger" onClick={() => runSessionAction(sess, 'close')} loading={actionBusyId === `${sess.session_id}:close`}>
+                      <X className="h-3 w-3" /> 关闭
+                    </ActionBtn>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        )}
+
+            </div>
+          )}
+
+          <RemoteDesktopViewer
+            active={isActive && isViewerMode}
+            target={target}
+            defaultPreset="fast"
+            tall
+            onTargetChange={(nextT) => {
+              setTarget(nextT);
+              setActiveDevice((prev) => prev ? { ...prev, target: nextT, title: nextT } : { pluginId: 'cloud-desktop', target: nextT, title: nextT });
+            }}
+          />
+        </div>
+      )}
+
+      {/* VIEW S: Remote Device Plugin Store & Extensibility */}
+      {isStoreView && (
+        <div className="mx-auto max-w-6xl space-y-5">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 pb-3.5">
+            <div className="flex flex-wrap items-center gap-3">
+              <button
+                type="button"
+                onClick={goRemoteHome}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:bg-slate-800/80"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                返回远程桌面主页
+              </button>
+              <div>
+                <h1 className="text-base font-semibold text-slate-100">远程设备插件管理与拓展</h1>
+                <p className="text-[11px] text-slate-400">与账号池采用同一套 Ed25519 验签插件底座（卸载仅隐藏入口，容器与设备数据 100% 保留）</p>
+              </div>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-4 md:grid-cols-3">
+            {effRemotePlugins.map((rp) => {
+              const isVPhone = rp.id === 'virtual-phone';
+              const isPPhone = rp.id === 'physical-phone';
+              const IconComp = isVPhone ? Smartphone : isPPhone ? Wifi : Monitor;
+              const sigOk = rp.signature_verification ? Boolean(rp.signature_verification.verified) : true;
+              const busy = remoteStoreBusy === rp.id;
+              return (
+                <div key={rp.id} className="flex flex-col justify-between gap-4 rounded-2xl border border-slate-800 bg-[#0e1526] p-4">
+                  <div className="space-y-2.5">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex items-center gap-3">
+                        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-cyan-500/35 bg-cyan-500/15 text-cyan-300">
+                          <IconComp className="h-5 w-5" />
+                        </div>
+                        <div>
+                          <div className="text-sm font-semibold text-slate-100">{rp.short_label || rp.name}</div>
+                          <div className="font-mono text-[10.5px] text-slate-400">v{rp.version || '1.0.0'} · {rp.extensible_protocol || 'remote'}</div>
+                        </div>
+                      </div>
+                      <span className="rounded-full border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300">
+                        {rp.pricing?.label || '官方免费'}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-400">{rp.description}</p>
+                    <div className="inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] border-emerald-500/30 bg-emerald-500/10 text-emerald-300">
+                      <ShieldCheck className="h-3 w-3" />
+                      {sigOk ? 'Ed25519 官方验签通过' : '待验签'}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2 border-t border-slate-800/80 pt-3">
+                    {rp.installed ? (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onSelectPlugin?.(rp.id)}
+                          className="flex-1 rounded-xl border border-cyan-500/40 bg-cyan-500/15 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/25"
+                        >
+                          查看设备 →
+                        </button>
+                        <button
+                          type="button"
+                          disabled={busy}
+                          onClick={() => toggleRemotePlugin(rp.id, false)}
+                          className="rounded-xl border border-slate-700 px-3 py-1.5 text-xs text-slate-400 hover:border-rose-500/40 hover:text-rose-200 disabled:opacity-50"
+                        >
+                          {busy ? '处理中' : '卸载'}
+                        </button>
+                      </>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={busy}
+                        onClick={() => toggleRemotePlugin(rp.id, true)}
+                        className="w-full rounded-xl bg-cyan-500 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+                      >
+                        {busy ? '安装中...' : '一键安装插件'}
+                      </button>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          <div className="rounded-2xl border border-dashed border-slate-800 bg-[#0b1120] p-4 space-y-2">
+            <div className="text-xs font-semibold text-slate-200">后续可拓展的第三方远程设备插件方向（复用同一 `.agplugin` 市场与签名规范）</div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-4 text-[11px] text-slate-400">
+              <div className="rounded-xl border border-slate-800 bg-[#0e1526] p-3"><strong className="text-slate-200">Windows RDP 池</strong><div className="mt-0.5">云端 Win 开发机 / 游戏本一键直连</div></div>
+              <div className="rounded-xl border border-slate-800 bg-[#0e1526] p-3"><strong className="text-slate-200">macOS Screen Sharing</strong><div className="mt-0.5">Xcode / iOS 打包机 VNC 低延迟操控</div></div>
+              <div className="rounded-xl border border-slate-800 bg-[#0e1526] p-3"><strong className="text-slate-200">Linux WebTerminal / GPU</strong><div className="mt-0.5">AutoDL / Kaggle / 内网训练机终端</div></div>
+              <div className="rounded-xl border border-slate-800 bg-[#0e1526] p-3"><strong className="text-slate-200">云手机 SaaS 接入</strong><div className="mt-0.5">第三方商业云手机 API 聚合投屏</div></div>
+            </div>
+          </div>
         </div>
       )}
     </div>

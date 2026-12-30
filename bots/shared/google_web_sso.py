@@ -355,7 +355,7 @@ def focus_display_chrome_window(
         return False
     env = dict(os.environ)
     env["DISPLAY"] = disp
-    if disp == ":98":
+    if disp != ":0" and disp.startswith(":"):
         env.pop("XAUTHORITY", None)
     else:
         xa = Path.home() / ".Xauthority"
@@ -427,7 +427,7 @@ def focus_display_chrome_window(
             try:
                 subprocess.run([xd, "windowmap", wid], env=env, capture_output=True, timeout=1.2)
                 subprocess.run([xd, "windowraise", wid], env=env, capture_output=True, timeout=1.2)
-                if disp == ":98":
+                if disp != ":0" and disp.startswith(":"):
                     subprocess.run([xd, "windowfocus", "--sync", wid], env=env, capture_output=True, timeout=1.5)
                 else:
                     rc_a = subprocess.run([xd, "windowactivate", "--sync", wid], env=env, capture_output=True, timeout=1.5).returncode
@@ -497,7 +497,8 @@ def launch_xvfb_or_env(acct: str, headful: bool) -> tuple[dict[str, str], bool, 
         env["DBUS_SESSION_BUS_ADDRESS"] = f"unix:path=/run/user/{uid}/bus"
     if headful:
         env.setdefault("DISPLAY", ":0")
-        if str(env.get("DISPLAY") or "").strip() == ":98":
+        _gd = str(env.get("DISPLAY") or "").strip()
+        if _gd != ":0" and _gd.startswith(":"):
             env.pop("XAUTHORITY", None)
         else:
             xauth = Path.home() / ".Xauthority"
@@ -609,7 +610,9 @@ def build_chrome_context(
             pass
     if block_weixin_localhost:
         args.append("--host-resolver-rules=MAP localhost.weixin.qq.com ~NOTFOUND")
-    if not headless and str(env.get("DISPLAY") or "").strip() == ":98":
+    _edisp = str(env.get("DISPLAY") or "").strip()
+    _ednum = int(_edisp[1:].split(".", 1)[0]) if (_edisp.startswith(":") and _edisp[1:].split(".", 1)[0].isdigit()) else -1
+    if not headless and (_edisp == ":98" or 220 <= _ednum <= 239):
         args.extend(["--window-size=1440,900", "--window-position=0,0"])
     for a in (extra_args or ()):
         if a and a not in args:
@@ -1218,10 +1221,13 @@ def assert_profile_not_agui_locked(
         try:
             env_raw = open(f"/proc/{int(live_pid)}/environ", "rb").read()
             nul = bytes([0])
-            if env_raw.startswith(b"DISPLAY=:98" + nul) or (nul + b"DISPLAY=:98" + nul) in env_raw:
-                if log:
-                    log.warning("refusing to terminate :98 desktop Chrome pid=%s pdir=%s", live_pid, pdir)
-                raise RuntimeError(f"Profile open on remote desktop :98 (pid={live_pid}): {pdir}")
+            _protected_disps = [":98"] + [f":{d}" for d in range(220, 240)]
+            for _pd in _protected_disps:
+                _needle = f"DISPLAY={_pd}".encode("ascii")
+                if env_raw.startswith(_needle + nul) or (nul + _needle + nul) in env_raw:
+                    if log:
+                        log.warning("refusing to terminate %s desktop Chrome pid=%s pdir=%s", _pd, live_pid, pdir)
+                    raise RuntimeError(f"Profile open on remote desktop {_pd} (pid={live_pid}): {pdir}")
         except RuntimeError:
             raise
         except OSError:

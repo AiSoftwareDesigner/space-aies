@@ -39,6 +39,10 @@ import video_bases_helper as video_bases  # noqa: E402
 import creative_studio_helper as creative_studio  # noqa: E402
 import desktop_login_flow as login_flow  # noqa: E402
 import free_platform_plugins as fpp  # noqa: E402
+import platform_plugins as platform_plug  # noqa: E402
+import plugin_security as plugin_sec  # noqa: E402
+import plugin_marketplace as plugin_mkt  # noqa: E402
+import remote_device_plugins as remote_plug  # noqa: E402
 import network_helper as net_helper  # noqa: E402
 import scrcpy_bridge  # noqa: E402
 import bot_desktop_engine  # noqa: E402
@@ -141,13 +145,18 @@ class AiGroupChatUiApp:
         self._recover_task: asyncio.Task[Any] | None = None
         self._overview_inflight: asyncio.Task[dict[str, Any]] | None = None
         self._static_gz_cache: dict[str, tuple[int, int, bytes, str]] = {}
+        self._emails_resp_cache: dict[str, tuple[int, Any, bytes, bytes]] = {}
         self._read_cache: dict[str, tuple[float, Any]] = {}
         self._read_inflight: dict[str, asyncio.Task[Any]] = {}
+        self._overview_warmer_task: asyncio.Task[Any] | None = None
         self._cache_epoch: int = 0
         self._key_epochs: dict[str, int] = {}
         import concurrent.futures, functools
         self._functools = functools
         self._desktop_executor = concurrent.futures.ThreadPoolExecutor(max_workers=12, thread_name_prefix="agui-desk")
+        self._stream_frame_executor = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="agui-frame")
+        self._stream_input_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="agui-input")
+        self._active_remote_ws: set[Any] = set()
         self._read_executor = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="agui-read")
         self._agy_quota_jobs: dict[str, dict[str, Any]] = {}
         self._agy_quota_tasks: dict[str, asyncio.Task[Any]] = {}
@@ -159,9 +168,25 @@ class AiGroupChatUiApp:
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._desktop_executor, self._functools.partial(fn, *args, **kwargs))
 
+    async def _run_stream_frame(self, fn, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._stream_frame_executor, self._functools.partial(fn, *args, **kwargs))
+
+    async def _run_stream_input(self, fn, *args, **kwargs):
+        loop = asyncio.get_running_loop()
+        return await loop.run_in_executor(self._stream_input_executor, self._functools.partial(fn, *args, **kwargs))
+
     async def _run_read(self, fn, *args, **kwargs):
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(self._read_executor, self._functools.partial(fn, *args, **kwargs))
+
+    def mark_cache_stale(self, prefix: str) -> None:
+        """Mark matching cache entries stale so next read serves SWR immediately and refreshes asynchronously."""
+        stale_ts = max(0.0, time.monotonic() - 35.0)
+        for k in list(self._read_cache):
+            if k == prefix or k.startswith(prefix):
+                _, val = self._read_cache[k]
+                self._read_cache[k] = (stale_ts, val)
 
     def invalidate_read_cache(self, prefix: str = "") -> None:
         if not prefix:
@@ -302,16 +327,22 @@ class AiGroupChatUiApp:
     async def _on_startup(self, _app: web.Application) -> None:
         if str(self.root).startswith(tempfile.gettempdir()) and os.environ.get("AGUI_ENABLE_BG_SCHEDULER") != "1":
             return
-        if self._bg_task is None or self._bg_task.done():
-            self._bg_task = asyncio.create_task(self._wb_daily_scheduler_loop())
-        if self._group_health_task is None or self._group_health_task.done():
-            self._group_health_task = asyncio.create_task(self._group_health_scheduler_loop())
-        if self._gmail_keepalive_task is None or self._gmail_keepalive_task.done():
-            self._gmail_keepalive_task = asyncio.create_task(self._gmail_keepalive_scheduler_loop())
+        inline_schedulers = os.environ.get("AGUI_DISABLE_INLINE_SCHEDULERS", "0") != "1"
+        if inline_schedulers:
+            if self._bg_task is None or self._bg_task.done():
+                self._bg_task = asyncio.create_task(self._wb_daily_scheduler_loop())
+            if self._group_health_task is None or self._group_health_task.done():
+                self._group_health_task = asyncio.create_task(self._group_health_scheduler_loop())
+            if self._gmail_keepalive_task is None or self._gmail_keepalive_task.done():
+                self._gmail_keepalive_task = asyncio.create_task(self._gmail_keepalive_scheduler_loop())
+            if getattr(self, "_agy_auto_task", None) is None or self._agy_auto_task.done():
+                self._agy_auto_task = asyncio.create_task(self._antigravity_automation_scheduler_loop())
+        else:
+            print("[agui] inline schedulers disabled (delegated to aigroupchat-worker.service)", flush=True)
         if self._recover_task is None or self._recover_task.done():
             self._recover_task = asyncio.create_task(self._recover_interrupted_group_rooms())
-        if getattr(self, "_agy_auto_task", None) is None or self._agy_auto_task.done():
-            self._agy_auto_task = asyncio.create_task(self._antigravity_automation_scheduler_loop())
+        if getattr(self, "_overview_warmer_task", None) is None or self._overview_warmer_task.done():
+            self._overview_warmer_task = asyncio.create_task(self._overview_warmer_loop())
         async def _warmup() -> None:
             await asyncio.sleep(0.3)
             try:
@@ -358,7 +389,7 @@ class AiGroupChatUiApp:
             except (asyncio.TimeoutError, Exception):
                 pass
         bg_tasks: list[asyncio.Task[Any]] = []
-        for _t_attr in ("_bg_task", "_group_health_task", "_gmail_keepalive_task", "_recover_task", "_agy_auto_task"):
+        for _t_attr in ("_bg_task", "_group_health_task", "_gmail_keepalive_task", "_recover_task", "_agy_auto_task", "_overview_warmer_task"):
             _t = getattr(self, _t_attr, None)
             if _t is not None and not _t.done():
                 _t.cancel()
@@ -369,7 +400,14 @@ class AiGroupChatUiApp:
                 await asyncio.wait_for(asyncio.gather(*bg_tasks, return_exceptions=True), timeout=2.0)
             except (asyncio.TimeoutError, Exception):
                 pass
-        for _ex_attr in ("_read_executor", "_desktop_executor"):
+        for _ws in list(getattr(self, "_active_remote_ws", ())):
+            if not _ws.closed:
+                try:
+                    await _ws.close()
+                except Exception:
+                    pass
+        self._active_remote_ws.clear()
+        for _ex_attr in ("_read_executor", "_desktop_executor", "_stream_frame_executor", "_stream_input_executor"):
             _ex = getattr(self, _ex_attr, None)
             if _ex is not None:
                 try:
@@ -503,11 +541,43 @@ class AiGroupChatUiApp:
                 request.method not in ("GET", "HEAD", "OPTIONS")
                 and not path.startswith("/api/emails/fetch-code")
                 and not path.startswith("/api/emails/inbox/")
+                and not path.startswith("/api/emails/reveal")
+                and not path.startswith("/api/emails/open-desktop")
                 and not path.startswith("/api/solo/chat")
                 and not path.startswith("/api/solo/upload")
                 and path != "/api/pools/remote-desktop/input"
+                and path != "/api/internal/cache-stale"
             ):
-                self.invalidate_read_cache()
+                _is_bg_email_job = path.startswith((
+                    "/api/emails/gmail/seal-job",
+                    "/api/emails/gmail/keepalive",
+                    "/api/emails/gmail/interactive-login",
+                    "/api/emails/gmail/account-ops",
+                    "/api/emails/steward/",
+                ))
+                _is_non_email_route = path.startswith((
+                    "/api/rooms",
+                    "/api/group",
+                    "/api/remote",
+                    "/api/desktop",
+                    "/api/solo",
+                    "/api/marketplace",
+                    "/api/platform-plugins",
+                    "/api/creative",
+                    "/api/video",
+                    "/api/network",
+                ))
+                if _is_bg_email_job or _is_non_email_route:
+                    self.mark_cache_stale("emails:")
+                    if not _is_bg_email_job:
+                        for _k in [k for k in list(self._read_cache) if not k.startswith(("emails:", "solo:extensions:"))]:
+                            self._read_cache.pop(_k, None)
+                        for _k in [k for k in list(self._read_inflight) if not k.startswith(("emails:", "solo:extensions:"))]:
+                            self._read_inflight.pop(_k, None)
+                        for _k in [k for k in list(self._key_epochs) if not k.startswith(("emails:", "solo:extensions:"))]:
+                            self._key_epochs[_k] = self._key_epochs.get(_k, 0) + 1
+                else:
+                    self.invalidate_read_cache()
             return resp
         except web.HTTPException:
             raise
@@ -550,15 +620,40 @@ class AiGroupChatUiApp:
         resp.del_cookie(COOKIE_NAME, path="/")
         return resp
 
-    async def _compute_overview_payload(self) -> dict[str, Any]:
-        host, services, pool_list, orch, bridges, email_steward = await asyncio.gather(
+    async def _overview_warmer_loop(self) -> None:
+        try:
+            await asyncio.sleep(20.0)
+            while True:
+                try:
+                    await asyncio.gather(
+                        self._cached_fetch("overview", 20.0, self._compute_overview_payload, stale_ttl=120.0),
+                        self._cached_fetch(
+                            "emails:all",
+                            30.0,
+                            lambda: asyncio.to_thread(email_dir.list_email_directory, self.root, scope="all"),
+                            stale_ttl=300.0,
+                        ),
+                        return_exceptions=True,
+                    )
+                except Exception:
+                    pass
+                await asyncio.sleep(25.0)
+        except asyncio.CancelledError:
+            raise
+
+    async def _compute_overview_payload(self, include_bridges: bool = False) -> dict[str, Any]:
+        tasks = [
             self._run_read(ops.read_host_metrics, self.root),
             self._run_read(ops.list_services, self.root),
             self._run_read(pools.list_all_pools, self.root, True),
-            self._run_read(ops.read_orchestration, self.root),
-            self._run_read(ops.read_bridges_overview, self.root),
+            self._cached_fetch("orch:summary", 30.0, lambda: self._run_read(ops.read_orchestration, self.root), stale_ttl=180.0),
             self._run_read(email_dir.get_steward_overview_summary, self.root),
-        )
+        ]
+        if include_bridges:
+            tasks.append(self._cached_fetch("bridges", 12.0, lambda: self._run_read(ops.read_bridges_overview, self.root), stale_ttl=120.0))
+        results = await asyncio.gather(*tasks)
+        host, services, pool_list, orch, email_steward = results[:5]
+        bridges = results[5] if include_bridges else None
 
         total_accts = sum(p["summary"]["total"] for p in pool_list)
         ok_accts = sum(p["summary"]["ok"] for p in pool_list)
@@ -602,6 +697,7 @@ class AiGroupChatUiApp:
             },
             "bridges": bridges,
             "email_steward": email_steward,
+            "remote_plugins": remote_plug.list_remote_plugins(self.root, include_verification=False),
         }
 
     async def handle_video_bases(self, _request: web.Request) -> web.Response:
@@ -829,7 +925,11 @@ class AiGroupChatUiApp:
 
     async def handle_overview(self, request: web.Request) -> web.Response:
         force = str((request.query.get("force") if request is not None else "") or "") in ("1", "true")
-        payload = await self._cached_fetch("overview", 5.0, self._compute_overview_payload, force=force, stale_ttl=45.0)
+        include_bridges = str((request.query.get("include_bridges") if request is not None else "") or "") in ("1", "true")
+        if include_bridges:
+            payload = await self._cached_fetch("overview:full", 12.0, lambda: self._compute_overview_payload(include_bridges=True), force=force, stale_ttl=120.0)
+        else:
+            payload = await self._cached_fetch("overview", 12.0, self._compute_overview_payload, force=force, stale_ttl=120.0)
         return web.json_response(payload)
 
     async def handle_network_overview(self, request: web.Request) -> web.Response:
@@ -1053,16 +1153,334 @@ class AiGroupChatUiApp:
         ts = str((body or {}).get("thread_ts") or "")
         return web.json_response(await ops.run_bot_health_probe(self.root, thread_ts=ts))
 
-    async def handle_pools(self, _request: web.Request) -> web.Response:
-        return web.json_response({"pools": await asyncio.to_thread(pools.list_all_pools, self.root)})
+    async def handle_pools(self, request: web.Request) -> web.Response:
+        full = str((request.query.get("full") if request is not None else "") or "") in ("1", "true")
+        force = str((request.query.get("force") if request is not None else "") or "") in ("1", "true")
+        cache_key = "pools:full" if full else "pools:summary"
+        payload = await self._cached_fetch(
+            cache_key,
+            10.0,
+            lambda: self._run_read(pools.list_all_pools, self.root, not full),
+            force=force,
+            stale_ttl=120.0,
+        )
+        return web.json_response({"pools": payload, "summary_only": not full})
 
-    async def handle_free_plugins_list(self, _request: web.Request) -> web.Response:
-        def _build() -> dict[str, Any]:
-            items = fpp.list_plugins_with_runtime(self.root)
+    async def handle_platform_plugins_list(self, request: web.Request) -> web.Response:
+        force = str((request.query.get("force") if request is not None else "") or "") in ("1", "true")
+        ov = await self._cached_fetch("overview", 12.0, self._compute_overview_payload, force=False, stale_ttl=120.0)
+        pools_summary = ov.get("pools") if isinstance(ov, dict) else []
+        cache_key = "platform_plugins"
+        if force:
+            self.invalidate_read_cache(cache_key)
+        items = await self._run_read(platform_plug.list_platform_plugins_with_runtime, self.root, pools_summary)
+        return web.json_response({
+            "ok": True,
+            "installed_count": sum(1 for x in items if x.get("installed")),
+            "total_count": len(items),
+            "categories": platform_plug.CATEGORY_META,
+            "plugins": items,
+        })
+
+    async def handle_platform_plugin_install(self, request: web.Request) -> web.Response:
+        pid = str(request.match_info.get("plugin_id") or "").strip().lower()
+        try:
+            res = await asyncio.to_thread(platform_plug.set_platform_plugin_installed, self.root, pid, True, reload_gateways=True)
+            self._invalidate_pool_caches()
+            self.invalidate_read_cache("pools:")
+            self.invalidate_read_cache("free_plugins")
+            self.invalidate_read_cache("platform_plugins")
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def handle_platform_plugin_uninstall(self, request: web.Request) -> web.Response:
+        pid = str(request.match_info.get("plugin_id") or "").strip().lower()
+        try:
+            res = await asyncio.to_thread(platform_plug.set_platform_plugin_installed, self.root, pid, False, reload_gateways=True)
+            self._invalidate_pool_caches()
+            self.invalidate_read_cache("pools:")
+            self.invalidate_read_cache("free_plugins")
+            self.invalidate_read_cache("platform_plugins")
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def handle_internal_cache_stale(self, request: web.Request) -> web.Response:
+        remote = str(request.remote or "").strip()
+        if remote not in ("127.0.0.1", "::1", "::ffff:127.0.0.1"):
+            return web.json_response({"ok": False, "error": "forbidden"}, status=403)
+        body = await request.json() if request.can_read_body else {}
+        prefixes = body.get("prefixes") if isinstance(body, dict) and isinstance(body.get("prefixes"), list) else []
+        marked = []
+        for pref in prefixes:
+            ps = str(pref or "").strip()
+            if ps:
+                self.mark_cache_stale(ps)
+                marked.append(ps)
+        return web.json_response({"ok": True, "marked": marked})
+
+    async def handle_remote_plugins_list(self, request: web.Request) -> web.Response:
+        force = str((request.query.get("force") if request is not None else "") or "") in ("1", "true")
+        items = await self._cached_fetch(
+            "remote_plugins",
+            8.0,
+            lambda: self._run_read(remote_plug.list_remote_plugins, self.root, include_verification=True),
+            force=force,
+            stale_ttl=120.0,
+        )
+        return web.json_response({
+            "ok": True,
+            "installed_count": sum(1 for x in items if x.get("installed")),
+            "total_count": len(items),
+            "plugins": items,
+        })
+
+    async def handle_remote_plugin_install(self, request: web.Request) -> web.Response:
+        pid = str(request.match_info.get("plugin_id") or "").strip().lower()
+        try:
+            res = await asyncio.to_thread(remote_plug.set_remote_plugin_installed, self.root, pid, True)
+            self.invalidate_read_cache("remote_plugins")
+            self.mark_cache_stale("overview")
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_remote_plugin_uninstall(self, request: web.Request) -> web.Response:
+        pid = str(request.match_info.get("plugin_id") or "").strip().lower()
+        try:
+            res = await asyncio.to_thread(remote_plug.set_remote_plugin_installed, self.root, pid, False)
+            self.invalidate_read_cache("remote_plugins")
+            self.mark_cache_stale("overview")
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_platform_plugins_trust_info(self, _request: web.Request) -> web.Response:
+        info = await asyncio.to_thread(plugin_sec.get_trust_info, self.root)
+        hb_path = self.root / "runtime" / "state" / "worker_heartbeat.json"
+        hb = pools.load_json(hb_path, None) if hb_path.is_file() else None
+        inline = os.environ.get("AGUI_DISABLE_INLINE_SCHEDULERS", "0") != "1"
+        hb_age = None
+        if isinstance(hb, dict) and hb.get("updated_at"):
+            hb_age = max(0, int(time.time() - float(hb["updated_at"])))
+        return web.json_response({
+            "ok": True,
+            **info,
+            "worker": {
+                "inline_schedulers": inline,
+                "isolated": not inline,
+                "heartbeat": hb,
+                "heartbeat_age_sec": hb_age,
+                "alive": bool(hb_age is not None and hb_age < 120),
+            },
+        })
+
+    async def _read_package_zip_bytes(self, request: web.Request) -> tuple[str, bytes]:
+        ctype = (request.content_type or "").lower()
+        if "json" in ctype:
+            import base64 as _b64
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("invalid json body")
+            fname = str(body.get("filename") or "plugin.agplugin")
+            raw_b64 = str(body.get("content_base64") or "").strip()
+            if "," in raw_b64 and raw_b64.startswith("data:"):
+                raw_b64 = raw_b64.split(",", 1)[1]
+            if not raw_b64:
+                raise ValueError("content_base64 is required")
+            return fname, _b64.b64decode(raw_b64)
+        raw = await request.read()
+        return str(request.headers.get("X-Plugin-Filename") or "plugin.agplugin"), raw
+
+    async def handle_platform_plugin_verify_package(self, request: web.Request) -> web.Response:
+        try:
+            fname, zip_bytes = await self._read_package_zip_bytes(request)
+            report = await asyncio.to_thread(plugin_sec.verify_agplugin_bytes, self.root, zip_bytes)
+            return web.json_response({"filename": fname, **report})
+        except Exception as exc:
+            return web.json_response({"ok": False, "verified": False, "sandbox_safe": False, "error": str(exc)}, status=400)
+
+    async def handle_platform_plugin_install_package(self, request: web.Request) -> web.Response:
+        try:
+            fname, zip_bytes = await self._read_package_zip_bytes(request)
+            res = await asyncio.to_thread(plugin_sec.install_verified_agplugin_bytes, self.root, zip_bytes)
+            await asyncio.to_thread(platform_plug.register_third_party_installed, self.root, res["plugin_id"], True)
+            self.invalidate_read_cache("platform_plugins")
+            self._invalidate_pool_caches()
+            return web.json_response({"filename": fname, **res})
+        except PermissionError as exc:
+            return web.json_response({"ok": False, "verified": False, "error": str(exc)}, status=403)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    # --- Phase 3: Third-Party Plugin Marketplace, Review/Signing, License JWT & Split Ledger ---
+    async def handle_mkt_catalog(self, _request: web.Request) -> web.Response:
+        return web.json_response(await asyncio.to_thread(plugin_mkt.get_marketplace_catalog, self.root))
+
+    async def handle_mkt_submissions_list(self, _request: web.Request) -> web.Response:
+        items = await asyncio.to_thread(plugin_mkt.list_submissions, self.root)
+        return web.json_response({"ok": True, "submissions": items})
+
+    async def handle_mkt_submission_create(self, request: web.Request) -> web.Response:
+        try:
+            import base64 as _b64
+            body = await request.json()
+            if not isinstance(body, dict):
+                raise ValueError("invalid json body")
+            raw_b64 = str(body.get("content_base64") or "").strip()
+            if "," in raw_b64 and raw_b64.startswith("data:"):
+                raw_b64 = raw_b64.split(",", 1)[1]
+            if not raw_b64:
+                raise ValueError("content_base64 is required")
+            zip_bytes = _b64.b64decode(raw_b64)
+            res = await asyncio.to_thread(
+                plugin_mkt.submit_plugin_package,
+                self.root,
+                zip_bytes,
+                author=str(body.get("author") or ""),
+                pricing_model=str(body.get("pricing_model") or "free"),
+                price_cents=int(body.get("price_cents") or 0),
+                platform_fee_bps=int(body.get("platform_fee_bps") or plugin_mkt.DEFAULT_PLATFORM_FEE_BPS),
+            )
+            return web.json_response(res)
+        except PermissionError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=403)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_mkt_submission_demo(self, request: web.Request) -> web.Response:
+        body = (await request.json()) if request.can_read_body else {}
+        kind = str((body or {}).get("kind") or "paid_safe")
+        try:
+            res = await asyncio.to_thread(plugin_mkt.create_demo_submission, self.root, kind=kind)
+            return web.json_response(res)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_mkt_submission_review(self, request: web.Request) -> web.Response:
+        sub_id = str(request.match_info.get("submission_id") or "").strip()
+        body = (await request.json()) if request.can_read_body else {}
+        decision = str((body or {}).get("decision") or "").strip().lower()
+        review_note = str((body or {}).get("review_note") or "").strip()
+        try:
+            res = await asyncio.to_thread(
+                plugin_mkt.review_submission,
+                self.root,
+                sub_id,
+                decision=decision,
+                review_note=review_note,
+            )
+            self.invalidate_read_cache("platform_plugins")
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except PermissionError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=403)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_mkt_order_create(self, request: web.Request) -> web.Response:
+        body = (await request.json()) if request.can_read_body else {}
+        pid = str((body or {}).get("plugin_id") or "").strip().lower()
+        channel = str((body or {}).get("payment_channel") or "sandbox").strip().lower()
+        buyer_id = str((body or {}).get("buyer_id") or "local-admin").strip()
+        try:
+            res = await asyncio.to_thread(
+                plugin_mkt.create_order,
+                self.root,
+                pid,
+                buyer_id=buyer_id,
+                payment_channel=channel,
+            )
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_mkt_order_confirm(self, request: web.Request) -> web.Response:
+        order_id = str(request.match_info.get("order_id") or "").strip()
+        body = (await request.json()) if request.can_read_body else {}
+        tx_id = str((body or {}).get("external_tx_id") or "").strip()
+        try:
+            res = await asyncio.to_thread(
+                plugin_mkt.confirm_order_payment,
+                self.root,
+                order_id,
+                external_tx_id=tx_id,
+            )
+            self.invalidate_read_cache("platform_plugins")
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_mkt_plugin_install(self, request: web.Request) -> web.Response:
+        pid = str(request.match_info.get("plugin_id") or "").strip().lower()
+        try:
+            res = await asyncio.to_thread(plugin_mkt.install_from_marketplace, self.root, pid)
+            await asyncio.to_thread(platform_plug.register_third_party_installed, self.root, pid, True)
+            self.invalidate_read_cache("platform_plugins")
+            self._invalidate_pool_caches()
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except PermissionError as exc:
+            msg = str(exc)
+            code = 402 if "PAYMENT_REQUIRED" in msg else 403
+            return web.json_response({"ok": False, "error": msg}, status=code)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_mkt_plugin_download(self, request: web.Request) -> web.Response:
+        pid = str(request.match_info.get("plugin_id") or "").strip().lower()
+        try:
+            fname, data = await asyncio.to_thread(plugin_mkt.get_signed_package_bytes, self.root, pid)
+            return web.Response(
+                body=data,
+                headers={
+                    "Content-Type": "application/octet-stream",
+                    "Content-Disposition": f'attachment; filename="{fname}"',
+                },
+            )
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except PermissionError as exc:
+            msg = str(exc)
+            code = 402 if "PAYMENT_REQUIRED" in msg else 403
+            return web.json_response({"ok": False, "error": msg}, status=code)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_mkt_ledger(self, _request: web.Request) -> web.Response:
+        return web.json_response(await asyncio.to_thread(plugin_mkt.get_revenue_ledger, self.root))
+
+    async def handle_mkt_licenses(self, _request: web.Request) -> web.Response:
+        items = await asyncio.to_thread(plugin_mkt.list_local_licenses, self.root)
+        return web.json_response({
+            "ok": True,
+            "device_fp": plugin_mkt.get_instance_fingerprint(self.root),
+            "licenses": items,
+        })
+
+    async def handle_free_plugins_list(self, request: web.Request) -> web.Response:
+        force = str((request.query.get("force") if request is not None else "") or "") in ("1", "true")
+
+        async def _compute_fp() -> dict[str, Any]:
+            items = await self._run_read(fpp.list_plugins_with_runtime, self.root)
             sealed_gmails: list[dict[str, Any]] = []
-            try:
-                import email_directory as _ed  # type: ignore
-                ed_res = _ed.list_email_directory(self.root, scope="all")
+            cached_em = self._read_cache.get("emails:all")
+            ed_res = cached_em[1] if cached_em else None
+            if not isinstance(ed_res, dict):
+                # Trigger warm in background without stalling UI for 8-10s
+                self._schedule_refresh("emails:all", lambda: self._run_read(email_dir.list_email_directory, self.root, scope="all"))
+            else:
                 for row in (ed_res.get("emails") or []):
                     if not isinstance(row, dict) or row.get("provider") != "gmail":
                         continue
@@ -1075,23 +1493,28 @@ class AiGroupChatUiApp:
                             "sealed": str(gs.get("seal_level") or "") == "sealed",
                             "proxy_port": int(gs.get("pinned_proxy_port") or 0),
                         })
-            except Exception:
-                pass
             return {
                 "ok": True,
                 "installed_count": sum(1 for x in items if x.get("installed")),
                 "total_count": len(items),
                 "sealed_gmails_count": sum(1 for x in sealed_gmails if x.get("sealed")),
                 "gmails": sealed_gmails,
+                "gmails_warming": ed_res is None,
                 "plugins": items,
             }
-        return web.json_response(await asyncio.to_thread(_build))
+
+        payload = await self._cached_fetch("free_plugins", 8.0, _compute_fp, force=force, stale_ttl=90.0)
+        return web.json_response(payload)
 
     async def handle_free_plugin_install(self, request: web.Request) -> web.Response:
         pid = str(request.match_info.get("plugin_id") or "").strip().lower()
         try:
             res = await asyncio.to_thread(fpp.set_plugin_installed, self.root, pid, True, reload_gateways=True)
+            await asyncio.to_thread(platform_plug.set_platform_plugin_installed, self.root, pid, True, reload_gateways=False)
             self._invalidate_pool_caches()
+            self.invalidate_read_cache("pools:")
+            self.invalidate_read_cache("free_plugins")
+            self.invalidate_read_cache("platform_plugins")
             return web.json_response(res)
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
@@ -1101,8 +1524,12 @@ class AiGroupChatUiApp:
     async def handle_free_plugin_uninstall(self, request: web.Request) -> web.Response:
         pid = str(request.match_info.get("plugin_id") or "").strip().lower()
         try:
-            res = await asyncio.to_thread(fpp.set_plugin_installed, self.root, pid, False, reload_gateways=True)
+            res = await asyncio.to_thread(fpp.set_plugin_installed, self.root, pid, False, reload_gateways=False)
+            await asyncio.to_thread(platform_plug.set_platform_plugin_installed, self.root, pid, False, reload_gateways=True)
             self._invalidate_pool_caches()
+            self.invalidate_read_cache("pools:")
+            self.invalidate_read_cache("free_plugins")
+            self.invalidate_read_cache("platform_plugins")
             return web.json_response(res)
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
@@ -1926,7 +2353,7 @@ class AiGroupChatUiApp:
     async def handle_pool_detail(self, request: web.Request) -> web.Response:
         pool = request.match_info["pool"]
         force = str(request.query.get("force") or "") in ("1", "true")
-        payload = await self._cached_fetch(f"pool:{pool}", 2.0, lambda: self._run_read(pools.read_pool_detail, self.root, pool), force=force, stale_ttl=0.0)
+        payload = await self._cached_fetch(f"pool:{pool}", 8.0, lambda: self._run_read(pools.read_pool_detail, self.root, pool), force=force, stale_ttl=120.0)
         return web.json_response(payload)
 
     async def handle_pool_alerts_get(self, request: web.Request) -> web.Response:
@@ -3302,12 +3729,45 @@ class AiGroupChatUiApp:
         force = str(request.query.get("force") or "") in ("1", "true")
         payload = await self._cached_fetch(
             f"emails:{scope}",
-            15.0,
+            30.0,
             lambda: asyncio.to_thread(email_dir.list_email_directory, self.root, scope=scope),
             force=force,
-            stale_ttl=120.0,
+            stale_ttl=300.0,
         )
-        return web.json_response(payload)
+        pid = id(payload)
+        gen_at = payload.get("generated_at") if isinstance(payload, dict) else None
+        cached_resp = self._emails_resp_cache.get(scope)
+        if cached_resp and cached_resp[0] == pid and cached_resp[1] == gen_at:
+            raw_bytes, gz_bytes = cached_resp[2], cached_resp[3]
+        else:
+            raw_bytes = await asyncio.to_thread(
+                lambda d: json.dumps(d, ensure_ascii=False, separators=(",", ":")).encode("utf-8"),
+                payload,
+            )
+            gz_bytes = await asyncio.to_thread(gzip.compress, raw_bytes, 3)
+            if len(self._emails_resp_cache) >= 6:
+                self._emails_resp_cache.clear()
+            self._emails_resp_cache[scope] = (pid, gen_at, raw_bytes, gz_bytes)
+        accept_gz = "gzip" in (request.headers.get("Accept-Encoding") or "").lower()
+        if accept_gz and len(gz_bytes) < len(raw_bytes):
+            return web.Response(
+                body=gz_bytes,
+                content_type="application/json",
+                headers={
+                    "Content-Encoding": "gzip",
+                    "Vary": "Accept-Encoding",
+                    "Cache-Control": "no-store",
+                },
+            )
+        return web.Response(
+            body=raw_bytes,
+            content_type="application/json",
+            headers={"Cache-Control": "no-store"},
+        )
+
+    async def handle_emails_totp(self, _request: web.Request) -> web.Response:
+        payload = await asyncio.to_thread(email_dir.list_email_totps, self.root)
+        return web.json_response(payload, headers={"Cache-Control": "no-store"})
 
     async def handle_email_detail(self, request: web.Request) -> web.Response:
         email_addr = str(request.query.get("email") or "").strip()
@@ -3463,9 +3923,32 @@ class AiGroupChatUiApp:
         job_id = request.match_info["job_id"]
         try:
             res = await asyncio.to_thread(gmail_ops.get_gmail_account_op_status, job_id)
-            if res.get("status") == "succeeded":
+            if res.get("status") == "succeeded" or res.get("changed_fields") or res.get("totp_mismatch"):
+                self.invalidate_read_cache("emails:")
                 self.invalidate_read_cache("overview")
                 self.invalidate_read_cache("pool:")
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+
+    async def handle_gmail_account_op_input(self, request: web.Request) -> web.Response:
+        job_id = request.match_info["job_id"]
+        body = (await request.json()) if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        try:
+            res = await asyncio.to_thread(gmail_ops.submit_gmail_account_op_input, job_id, body)
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
+    async def handle_gmail_account_op_cancel(self, request: web.Request) -> web.Response:
+        job_id = request.match_info["job_id"]
+        try:
+            res = await asyncio.to_thread(gmail_ops.cancel_gmail_account_op_job, job_id)
             return web.json_response(res)
         except KeyError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=404)
@@ -4442,9 +4925,18 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
             scale = float(request.query.get("scale") or 1.0)
         except Exception:
             scale = 1.0
-        frame = await self._run_desktop(
-            pools.capture_remote_frame, self.root, target, quality=quality, scale=scale
-        )
+        try:
+            frame = await self._run_stream_frame(
+                pools.capture_remote_frame, self.root, target, quality=quality, scale=scale
+            )
+        except (ValueError, RuntimeError) as exc:
+            err_s = str(exc)
+            if target.strip().lower().startswith("vdesk:") or "令牌不匹配" in err_s or "虚拟桌面会话已结束" in err_s:
+                return web.json_response(
+                    {"ok": False, "target": target, "lease_expired": True, "error": err_s},
+                    status=409,
+                )
+            raise
         snap_headers = {
             "Content-Type": "image/jpeg",
             "Cache-Control": "no-store",
@@ -4452,7 +4944,10 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
             "X-Desktop-Height": str(frame["height"]),
             "X-Device-Width": str(frame["device_width"]),
             "X-Device-Height": str(frame["device_height"]),
+            "X-Desktop-Target": str(frame.get("target") or target),
         }
+        if frame.get("display"):
+            snap_headers["X-Desktop-Display"] = str(frame["display"])
         if frame.get("stream_backend"):
             snap_headers["X-Stream-Backend"] = str(frame["stream_backend"])
         return web.Response(body=frame["jpeg"], headers=snap_headers)
@@ -4568,9 +5063,15 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
-    def _invalidate_pool_caches(self) -> None:
-        self.invalidate_read_cache("overview")
-        self.invalidate_read_cache("pool:")
+    def _invalidate_pool_caches(self, pool: str = "") -> None:
+        self.mark_cache_stale("overview")
+        self.mark_cache_stale("pools:")
+        self.mark_cache_stale("free_plugins")
+        self.mark_cache_stale("platform_plugins")
+        if pool:
+            self.invalidate_read_cache(f"pool:{pool}")
+        else:
+            self.mark_cache_stale("pool:")
 
     async def handle_remote_desktop_login_flow_start(self, request: web.Request) -> web.Response:
         body = await request.json() if request.can_read_body else {}
@@ -4625,23 +5126,39 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         body = body if isinstance(body, dict) else {}
         target = str(body.get("target") or "recovery")
         event = body.get("event") if isinstance(body.get("event"), dict) else body
+        try:
+            res_inp = await self._run_stream_input(pools.dispatch_remote_input, self.root, target, event)
+        except (ValueError, RuntimeError) as exc:
+            err_s = str(exc)
+            if target.strip().lower().startswith("vdesk:") or "令牌不匹配" in err_s or "虚拟桌面会话已结束" in err_s:
+                return web.json_response(
+                    {"ok": False, "target": target, "lease_expired": True, "error": err_s},
+                    status=409,
+                )
+            raise
         login_flow.touch_flows_for_target(target)
-        return web.json_response(await self._run_desktop(pools.dispatch_remote_input, self.root, target, event))
+        return web.json_response(res_inp)
 
     async def handle_remote_desktop_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=4 * 1024 * 1024)
         await ws.prepare(request)
+        self._active_remote_ws.add(ws)
+        raw_init_target = str(request.query.get("target") or "recovery").strip()
+        init_error = ""
         try:
-            init_target = pools._normalize_remote_target(request.query.get("target") or "recovery")
-        except ValueError:
-            init_target = "recovery"
+            init_target = pools._normalize_remote_target(raw_init_target)
+            if init_target.startswith("vdesk:"):
+                pools._resolve_x11_target_display(init_target, require_active_lease=True)
+        except (ValueError, RuntimeError) as exc:
+            init_target = ""
+            init_error = str(exc)
         try:
             init_scale = max(0.5, min(float(request.query.get("scale") or 1.0), 1.0))
         except Exception:
             init_scale = 1.0
         state: dict[str, Any] = {
             "target": init_target,
-            "paused": False,
+            "paused": bool(init_error),
             "quality": max(35, min(int(request.query.get("quality") or 68), 92)),
             "scale": init_scale,
             "force_keyframe": True,
@@ -4653,6 +5170,13 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         ack_evt = asyncio.Event()
         wake_evt.set()
         ack_evt.set()
+        if init_error:
+            await ws.send_json({
+                "type": "error",
+                "code": "lease_invalid",
+                "target": raw_init_target,
+                "error": init_error,
+            })
 
         async def _sender() -> None:
             last_raw_hash = ""
@@ -4668,17 +5192,20 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                         pass
                     wake_evt.clear()
                     continue
-                if state["client_acks"] and (state["sent_seq"] - state["ack_seq"]) >= 4:
+                if state["client_acks"] and (state["sent_seq"] - state["ack_seq"]) >= 2:
                     ack_evt.clear()
-                    if (state["sent_seq"] - state["ack_seq"]) >= 4:
+                    if (state["sent_seq"] - state["ack_seq"]) >= 2:
                         try:
-                            await asyncio.wait_for(ack_evt.wait(), timeout=0.18)
+                            await asyncio.wait_for(ack_evt.wait(), timeout=0.14)
                         except asyncio.TimeoutError:
                             pass
                 cur_target = state["target"]
+                if not cur_target:
+                    state["paused"] = True
+                    continue
                 prev_hash = "" if state["force_keyframe"] else last_raw_hash
                 try:
-                    frame = await self._run_desktop(
+                    frame = await self._run_stream_frame(
                         pools.capture_remote_frame,
                         self.root,
                         cur_target,
@@ -4704,12 +5231,15 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                             "height": frame["height"],
                             "device_width": frame["device_width"],
                             "device_height": frame["device_height"],
+                            "seq": state["sent_seq"],
                         }
                         if stream_backend:
                             meta_msg["stream_backend"] = stream_backend
                             meta_msg["fps"] = float(frame.get("fps") or 0.0)
                         if frame.get("display"):
                             meta_msg["display"] = str(frame.get("display"))
+                        if frame.get("vdesk_owner"):
+                            meta_msg["vdesk_owner"] = frame.get("vdesk_owner")
                         if frame.get("scrcpy_error"):
                             meta_msg["scrcpy_error"] = str(frame.get("scrcpy_error"))
                         await ws.send_json(meta_msg)
@@ -4720,12 +5250,12 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                         idle_streak = min(idle_streak + 1, 8)
                         now_m = time.monotonic()
                         if (now_m - last_keepalive_ts) >= 2.0 and not ws.closed:
-                            await ws.send_json({"type": "keepalive", "ts": int(time.time() * 1000)})
+                            await ws.send_json({"type": "keepalive", "ts": int(time.time() * 1000), "seq": state["sent_seq"]})
                             last_keepalive_ts = now_m
                     else:
                         jpeg = frame.get("jpeg") or b""
                         if jpeg:
-                            digest = hashlib.md5(jpeg).digest()
+                            digest = b"" if raw_h else hashlib.md5(jpeg).digest()
                             if raw_h or digest != last_digest or prev_hash == "":
                                 await ws.send_bytes(jpeg)
                                 state["sent_seq"] += 1
@@ -4739,7 +5269,16 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                             idle_streak = min(idle_streak + 1, 8)
                 except Exception as exc:
                     if not ws.closed:
-                        await ws.send_json({"type": "error", "target": cur_target, "error": str(exc)})
+                        err_s = str(exc)
+                        is_lease_err = cur_target.startswith("vdesk:") and (
+                            "令牌不匹配" in err_s or "虚拟桌面会话已结束" in err_s or "Invalid virtual desktop" in err_s
+                        )
+                        payload_err = {"type": "error", "target": cur_target, "error": err_s}
+                        if is_lease_err:
+                            payload_err["code"] = "lease_invalid"
+                            state["paused"] = True
+                            state["target"] = ""
+                        await ws.send_json(payload_err)
                         await asyncio.sleep(1.0)
                         continue
 
@@ -4747,23 +5286,45 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                     interval = 0.16 if idle_streak == 0 else 0.36
                 elif cur_target.startswith("phone:"):
                     if frame.get("stream_backend") == "scrcpy":
-                        interval = 0.025 if idle_streak == 0 else (0.045 if idle_streak <= 3 else 0.10)
+                        interval = 0.028 if idle_streak == 0 else (0.05 if idle_streak <= 3 else 0.11)
                     else:
                         interval = 0.18 if idle_streak == 0 else 0.35
+                elif cur_target.startswith("bot:thinkbook:"):
+                    interval = 0.045 if idle_streak == 0 else (0.08 if idle_streak <= 3 else 0.16)
                 else:
                     if idle_streak == 0:
-                        interval = 0.014
+                        interval = 0.032
                     elif idle_streak <= 2:
-                        interval = 0.028
-                    elif idle_streak <= 5:
                         interval = 0.055
+                    elif idle_streak <= 5:
+                        interval = 0.09
                     else:
-                        interval = 0.11
+                        interval = 0.15
                 try:
                     await asyncio.wait_for(wake_evt.wait(), timeout=interval)
                     wake_evt.clear()
                     idle_streak = 0
                 except asyncio.TimeoutError:
+                    pass
+
+        latest_move: dict[str, Any] = {"event": None}
+        move_evt = asyncio.Event()
+
+        async def _mover() -> None:
+            while not ws.closed:
+                await move_evt.wait()
+                move_evt.clear()
+                ev_item = latest_move["event"]
+                latest_move["event"] = None
+                if not ev_item:
+                    continue
+                ev_tgt = ev_item.get("target") if isinstance(ev_item, dict) else ""
+                ev = ev_item.get("event") if isinstance(ev_item, dict) else None
+                if ev is None or not ev_tgt or ev_tgt != state["target"]:
+                    continue
+                try:
+                    await self._run_stream_input(pools.dispatch_remote_input, self.root, ev_tgt, ev)
+                except Exception:
                     pass
 
         async def _receiver() -> None:
@@ -4778,14 +5339,27 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                     continue
                 mtype = str(data.get("type") or "").strip().lower()
                 if mtype == "switch_target":
+                    latest_move["event"] = None
+                    raw_nt = str(data.get("target") or "").strip()
                     try:
-                        nt = pools._normalize_remote_target(data.get("target") or "")
-                    except ValueError:
-                        nt = ""
-                    if nt:
-                        state["target"] = nt
-                        state["force_keyframe"] = True
-                        wake_evt.set()
+                        nt = pools._normalize_remote_target(raw_nt)
+                        if nt.startswith("vdesk:"):
+                            pools._resolve_x11_target_display(nt, require_active_lease=True)
+                    except (ValueError, RuntimeError) as exc:
+                        state["target"] = ""
+                        state["paused"] = True
+                        if not ws.closed:
+                            await ws.send_json({
+                                "type": "error",
+                                "code": "lease_invalid",
+                                "target": raw_nt,
+                                "error": str(exc),
+                            })
+                        continue
+                    state["target"] = nt
+                    state["paused"] = False
+                    state["force_keyframe"] = True
+                    wake_evt.set()
                 elif mtype == "set_options":
                     if "quality" in data:
                         state["quality"] = max(35, min(int(data.get("quality") or 68), 92))
@@ -4800,14 +5374,44 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                     wake_evt.set()
                 elif mtype == "frame_ack":
                     state["client_acks"] = True
-                    state["ack_seq"] = max(state["ack_seq"], int(data.get("seq") or state["sent_seq"]))
+                    if "seq" in data and data.get("seq") is not None:
+                        state["ack_seq"] = max(state["ack_seq"], min(state["sent_seq"], int(data["seq"])))
+                    else:
+                        state["ack_seq"] = min(state["sent_seq"], state["ack_seq"] + 1)
                     ack_evt.set()
                 elif mtype == "refresh":
                     state["force_keyframe"] = True
                     wake_evt.set()
+                elif mtype == "mousemove":
+                    ev_tgt_m = str(data.get("target") or "").strip().lower()
+                    if not state["target"] or (ev_tgt_m and ev_tgt_m != state["target"]):
+                        continue
+                    login_flow.touch_flows_for_target(state["target"])
+                    latest_move["event"] = {"target": state["target"], "event": data}
+                    move_evt.set()
                 else:
+                    latest_move["event"] = None
+                    ev_tgt_in = str(data.get("target") or "").strip().lower()
+                    if not state["target"]:
+                        if not ws.closed:
+                            await ws.send_json({
+                                "type": "input_error",
+                                "code": "lease_invalid",
+                                "error": "虚拟桌面会话已结束或未绑定目标，已拦截输入",
+                            })
+                        continue
+                    if ev_tgt_in and ev_tgt_in != state["target"]:
+                        if not ws.closed:
+                            await ws.send_json({
+                                "type": "input_error",
+                                "code": "target_mismatch",
+                                "target": state["target"],
+                                "error": f"目标桌面已切换 ({ev_tgt_in} != {state['target']})，已拦截串台输入",
+                            })
+                        continue
+                    login_flow.touch_flows_for_target(state["target"])
                     try:
-                        res_in = await self._run_desktop(pools.dispatch_remote_input, self.root, state["target"], data)
+                        res_in = await self._run_stream_input(pools.dispatch_remote_input, self.root, state["target"], data)
                         wake_evt.set()
                         if isinstance(res_in, dict) and res_in.get("ok") is False and not ws.closed:
                             await ws.send_json({
@@ -4829,23 +5433,23 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                                 "ime_engine": str(res_in.get("ime_engine") or ""),
                                 "active_window": res_in.get("active_window"),
                             })
-                        if mtype not in ("mousemove",):
-                            wake_evt.set()
                     except Exception as exc:
                         if not ws.closed:
                             await ws.send_json({"type": "input_error", "error": str(exc)})
 
         send_task = asyncio.create_task(_sender())
         recv_task = asyncio.create_task(_receiver())
+        move_task = asyncio.create_task(_mover())
         try:
-            done, pending = await asyncio.wait([send_task, recv_task], return_when=asyncio.FIRST_COMPLETED)
+            done, pending = await asyncio.wait([send_task, recv_task, move_task], return_when=asyncio.FIRST_COMPLETED)
             for t in pending:
                 t.cancel()
             for t in done:
                 if not t.cancelled():
                     _ = t.exception()
         finally:
-            for t in (send_task, recv_task):
+            self._active_remote_ws.discard(ws)
+            for t in (send_task, recv_task, move_task):
                 if not t.done():
                     t.cancel()
             if not ws.closed:
@@ -5167,6 +5771,27 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_get("/api/services/{unit}/logs", self.handle_service_logs)
         app.router.add_post("/api/health/bot-probe", self.handle_bot_probe)
 
+        app.router.add_post("/api/internal/cache-stale", self.handle_internal_cache_stale)
+        app.router.add_get("/api/marketplace/catalog", self.handle_mkt_catalog)
+        app.router.add_get("/api/marketplace/submissions", self.handle_mkt_submissions_list)
+        app.router.add_post("/api/marketplace/submissions", self.handle_mkt_submission_create)
+        app.router.add_post("/api/marketplace/submissions/demo", self.handle_mkt_submission_demo)
+        app.router.add_post("/api/marketplace/submissions/{submission_id}/review", self.handle_mkt_submission_review)
+        app.router.add_post("/api/marketplace/orders", self.handle_mkt_order_create)
+        app.router.add_post("/api/marketplace/orders/{order_id}/confirm", self.handle_mkt_order_confirm)
+        app.router.add_post("/api/marketplace/plugins/{plugin_id}/install", self.handle_mkt_plugin_install)
+        app.router.add_get("/api/marketplace/plugins/{plugin_id}/download", self.handle_mkt_plugin_download)
+        app.router.add_get("/api/marketplace/ledger", self.handle_mkt_ledger)
+        app.router.add_get("/api/marketplace/licenses", self.handle_mkt_licenses)
+        app.router.add_get("/api/remote-plugins", self.handle_remote_plugins_list)
+        app.router.add_post("/api/remote-plugins/{plugin_id}/install", self.handle_remote_plugin_install)
+        app.router.add_post("/api/remote-plugins/{plugin_id}/uninstall", self.handle_remote_plugin_uninstall)
+        app.router.add_get("/api/platform-plugins/trust-info", self.handle_platform_plugins_trust_info)
+        app.router.add_post("/api/platform-plugins/verify-package", self.handle_platform_plugin_verify_package)
+        app.router.add_post("/api/platform-plugins/install-package", self.handle_platform_plugin_install_package)
+        app.router.add_get("/api/platform-plugins", self.handle_platform_plugins_list)
+        app.router.add_post("/api/platform-plugins/{plugin_id}/install", self.handle_platform_plugin_install)
+        app.router.add_post("/api/platform-plugins/{plugin_id}/uninstall", self.handle_platform_plugin_uninstall)
         app.router.add_get("/api/free-plugins", self.handle_free_plugins_list)
         app.router.add_post("/api/free-plugins/{plugin_id}/install", self.handle_free_plugin_install)
         app.router.add_post("/api/free-plugins/{plugin_id}/uninstall", self.handle_free_plugin_uninstall)
@@ -5287,6 +5912,7 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_get("/api/pools/{pool}/relogin/{job_id}", self.handle_pool_relogin_status)
         app.router.add_post("/api/pools/{pool}/relogin/{job_id}/cancel", self.handle_pool_relogin_cancel)
         app.router.add_get("/api/emails", self.handle_emails_list)
+        app.router.add_get("/api/emails/totp", self.handle_emails_totp)
         app.router.add_get("/api/emails/detail", self.handle_email_detail)
         app.router.add_post("/api/emails/reveal", self.handle_email_reveal)
         app.router.add_post("/api/emails/credentials", self.handle_email_credentials_save)
@@ -5307,6 +5933,8 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_post("/api/emails/open-desktop", self.handle_email_open_desktop)
         app.router.add_post("/api/emails/gmail/account-ops", self.handle_gmail_account_op_start)
         app.router.add_get("/api/emails/gmail/account-ops/{job_id}", self.handle_gmail_account_op_status)
+        app.router.add_post("/api/emails/gmail/account-ops/{job_id}/input", self.handle_gmail_account_op_input)
+        app.router.add_post("/api/emails/gmail/account-ops/{job_id}/cancel", self.handle_gmail_account_op_cancel)
         app.router.add_post("/api/emails/gmail/interactive-login", self.handle_gmail_interactive_start)
         app.router.add_get("/api/emails/gmail/interactive-login/{job_id}", self.handle_gmail_interactive_status)
         app.router.add_post("/api/emails/gmail/interactive-login/{job_id}/stop", self.handle_gmail_interactive_stop)
@@ -5405,6 +6033,13 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_get("/{tail:(?!api/|assets/|avatars/|market-icons/|brand-logos/|health).*}", self.handle_spa_index)
 
         async def _on_shutdown(_app: web.Application) -> None:
+            for _ws in list(self._active_remote_ws):
+                if not _ws.closed:
+                    try:
+                        await _ws.close()
+                    except Exception:
+                        pass
+            self._active_remote_ws.clear()
             group_bus.cancel_repair_tasks()
             for t in list(self._group_tasks.values()) + list(self._preflight_tasks.values()) + list(self._solo_tasks.values()):
                 if t and not t.done():

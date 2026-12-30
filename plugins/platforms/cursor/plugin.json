@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "cursor",
+  "name": "Cursor Agent",
+  "short_label": "Cursor",
+  "category": "cli",
+  "category_label": "桌面与 CLI",
+  "description": "Cursor 编辑器与 ACP Agent 会话池，支持快速切号与健康状态监控",
+  "version": "1.6.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "sso.delegate",
+    "client.switch"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": false,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "cursor"
+}

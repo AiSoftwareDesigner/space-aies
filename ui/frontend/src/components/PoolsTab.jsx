@@ -1,9 +1,9 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, AlertTriangle, ArrowUpDown, Ban, Bell, CalendarCheck, Check, CheckCircle2, ChevronDown, ChevronUp,
+  Activity, AlertTriangle, ArrowLeft, ArrowUpDown, Ban, Bell, CalendarCheck, Check, CheckCircle2, ChevronDown, ChevronUp,
   Clock, Coins, Copy, Download, Edit3, ExternalLink, Eye, EyeOff, FlaskConical, Globe, KeyRound, Link2, ListFilter, Lock, LogIn, Mail,
   Monitor, Pause, Play, Plug, Plus, Power, RefreshCw, RotateCcw, Save, Search, Server, Shield, ShieldCheck, Smartphone, Sparkles, Square,
-  Terminal, Trash2, Unlink, Unlock, Upload, UserPlus, X,
+  Store, Terminal, Trash2, Unlink, Unlock, Upload, UserPlus, X,
 } from 'lucide-react';
 import {
   apiFetch,
@@ -18,7 +18,10 @@ import {
 } from '../api';
 import { ActionBtn, DrawerModal, StatusBadge } from './UiPrimitives';
 import EmailDirectoryTab from './EmailDirectoryTab';
-import FreePlatformPluginsPane, { PlatformLogo, PlatformPluginIcon } from './FreePlatformPluginsPane';
+import { PlatformLogo, PlatformPluginIcon } from './FreePlatformPluginsPane';
+import PluginStorePane from './PluginStorePane';
+
+const POOL_DETAIL_MEM_CACHE = {};
 import MediaComputeLedger from './MediaComputeLedger';
 import RemoteDesktopViewer from './RemoteDesktopViewer';
 import RecoveryQueueBanner from './RecoveryQueueBanner';
@@ -575,17 +578,32 @@ function PoolUsage7dSummaryBar({ summary, poolName, quotaFilter, onSelectQuotaFi
   );
 }
 
-export default function PoolsTab({ pools, emailSteward = null, selectedPool, isActive = true, onSelectPool, onOpenRemoteDesktop, onRefreshOverview, onNavigate, refreshTick = 0, notify }) {
-  const isEmailView = selectedPool === 'by-email';
-  const isFreePluginsView = selectedPool === 'free-plugins';
+export default function PoolsTab({
+  pools,
+  emailSteward = null,
+  selectedPool,
+  isActive = true,
+  onSelectPool,
+  onNavigateHome,
+  onOpenRemoteDesktop,
+  onRefreshOverview,
+  onNavigate,
+  refreshTick = 0,
+  notify,
+}) {
+  const goHome = useCallback(() => {
+    if (onNavigateHome) onNavigateHome();
+    else onSelectPool?.('home');
+  }, [onNavigateHome, onSelectPool]);
+
+  const isEmailView = selectedPool === 'by-email' || selectedPool === '__email__';
+  const isStoreView = selectedPool === 'plugin-store' || selectedPool === 'free-plugins';
   const poolNamesSet = useMemo(() => new Set((pools || []).map((p) => p.pool)), [pools]);
-  const fallbackPool = (pools && pools[0]?.pool) || 'antigravity';
-  const activePool = (isEmailView || isFreePluginsView)
-    ? ''
-    : ((selectedPool && poolNamesSet.has(selectedPool)) ? selectedPool : fallbackPool);
-  const [emailViewVisited, setEmailViewVisited] = useState(isEmailView);
-  const [pluginsViewVisited, setPluginsViewVisited] = useState(isFreePluginsView);
-  const [visitedPools, setVisitedPools] = useState(() => new Set(activePool ? [activePool] : []));
+  const isPluginDetailView = !isEmailView && !isStoreView && Boolean(selectedPool && selectedPool !== 'home' && poolNamesSet.has(selectedPool));
+  const isHomeView = !isEmailView && !isStoreView && !isPluginDetailView;
+  const activePool = isPluginDetailView ? selectedPool : '';
+
+  const [homeCategory, setHomeCategory] = useState('all');
   const [runningReloginPools, setRunningReloginPools] = useState({});
   const [stewardJob, setStewardJob] = useState(() => emailSteward?.active_job || emailSteward?.latest_job || null);
   const [stewardBusy, setStewardBusy] = useState(false);
@@ -622,7 +640,7 @@ export default function PoolsTab({ pools, emailSteward = null, selectedPool, isA
         // transient poll error
       }
     };
-    const t = setInterval(poll, 1200);
+    const t = setInterval(poll, 1500);
     return () => {
       cancelled = true;
       clearInterval(t);
@@ -657,24 +675,6 @@ export default function PoolsTab({ pools, emailSteward = null, selectedPool, isA
     }
   }, [notify, onRefreshOverview]);
 
-  useEffect(() => {
-    if (isEmailView) setEmailViewVisited(true);
-  }, [isEmailView]);
-
-  useEffect(() => {
-    if (isFreePluginsView) setPluginsViewVisited(true);
-  }, [isFreePluginsView]);
-
-  useEffect(() => {
-    if (!activePool) return;
-    setVisitedPools((prev) => {
-      if (prev.has(activePool)) return prev;
-      const next = new Set(prev);
-      next.add(activePool);
-      return next;
-    });
-  }, [activePool]);
-
   const handleReloginRunningChange = useCallback((poolKey, isRunning) => {
     setRunningReloginPools((prev) => {
       const nextVal = Boolean(isRunning);
@@ -683,295 +683,430 @@ export default function PoolsTab({ pools, emailSteward = null, selectedPool, isA
     });
   }, []);
 
+  const POOL_CAT_MAP = {
+    antigravity: 'cli',
+    workbuddy: 'cli',
+    chatgpt: 'cli',
+    claude: 'cli',
+    cursor: 'cli',
+    'chatgpt-web': 'web',
+    'gemini-web': 'web',
+    'deepseek-web': 'web',
+    'google-web': 'web',
+    'google-media': 'media',
+    'social-mobile': 'media',
+    aistudio: 'api',
+    onemin: 'api',
+    apinex: 'api',
+    zemith: 'api',
+    parallax: 'api',
+    overchat: 'api',
+  };
+  const CAT_LABEL = {
+    cli: '桌面与 CLI',
+    web: 'Web 桥接',
+    media: '社媒与创作',
+    api: 'API 与扩展',
+  };
+  const SHORT_LABEL = {
+    antigravity: 'Antigravity',
+    workbuddy: 'WorkBuddy',
+    chatgpt: 'ChatGPT / Codex',
+    claude: 'Claude CLI',
+    cursor: 'Cursor',
+    'chatgpt-web': 'ChatGPT Web',
+    'gemini-web': 'Gemini Web',
+    'deepseek-web': 'DeepSeek Web',
+    'google-web': 'Google AI Mode',
+    'google-media': '音视频创作池',
+    'social-mobile': '社交媒体手机池',
+    aistudio: 'AI Studio',
+    onemin: '1min.AI',
+    apinex: 'APInex',
+    zemith: 'Zemith',
+    parallax: 'Parallax',
+    overchat: 'Overchat',
+  };
+
+  // Mount only the active pool pane plus any pools with active background relogin tasks (massive perf win)
+  const mountedPoolKeys = useMemo(() => {
+    const keys = new Set();
+    if (activePool && poolNamesSet.has(activePool)) keys.add(activePool);
+    Object.entries(runningReloginPools).forEach(([pk, running]) => {
+      if (running && poolNamesSet.has(pk)) keys.add(pk);
+    });
+    return Array.from(keys);
+  }, [activePool, poolNamesSet, runningReloginPools]);
+
+  const activePoolObj = useMemo(
+    () => (pools || []).find((p) => p.pool === activePool) || null,
+    [pools, activePool],
+  );
+
+  const allPools = pools || [];
+  const filteredHomePools = useMemo(() => {
+    if (homeCategory === 'all') return allPools;
+    return allPools.filter((p) => (POOL_CAT_MAP[p.pool] || 'api') === homeCategory);
+  }, [allPools, homeCategory]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const gk = emailSteward?.gmail_keepalive || {};
+  const esSum = emailSteward?.summary || {};
+  const esCfg = emailSteward?.config || {};
+  const stewardEnabled = esCfg.enabled !== false;
+  const stewardRunning = stewardBusy || stewardJob?.status === 'running';
+  const stewardLogs = Array.isArray(stewardJob?.logs) ? stewardJob.logs : [];
+  const stewardLastLine = stewardLogs.length > 0 ? stewardLogs[stewardLogs.length - 1] : '';
+  const s7dInfo = emailSteward?.solidification_7d || esSum?.solidification_7d || {};
+  const sealedCnt = Number(gk.sealed ?? 0);
+  const gmailTotal = Number(gk.total ?? 0);
+  const stagedCnt = Number(gk.staged ?? 0);
+  const unsealedCnt = Number(gk.unsealed ?? 0);
+  const sealed7dTotal = Number(gk.sealed_7d_total ?? s7dInfo.sealed_7d_total ?? sealedCnt);
+  const dropped7dCnt = Number(gk.dropped_7d_count ?? s7dInfo.dropped_7d_count ?? 0);
+  const dropped7dEmails = Array.isArray(gk.dropped_7d_emails)
+    ? gk.dropped_7d_emails
+    : (Array.isArray(s7dInfo.dropped_7d_emails) ? s7dInfo.dropped_7d_emails : []);
+
   return (
     <div className="space-y-4">
-      {/* Categorized Pool Navigation & Global Directory Tools */}
-      {(() => {
-        const cliIds = new Set(['antigravity', 'workbuddy', 'chatgpt', 'claude', 'cursor']);
-        const webIds = new Set(['chatgpt-web', 'gemini-web', 'deepseek-web', 'google-web', 'google-media']);
-        const socialIds = new Set(['social-mobile']);
-        const allPools = pools || [];
-        const cliPools = allPools.filter((p) => cliIds.has(p.pool));
-        const webPools = allPools.filter((p) => webIds.has(p.pool));
-        const socialPools = allPools.filter((p) => socialIds.has(p.pool));
-        const extraPools = allPools.filter((p) => !cliIds.has(p.pool) && !webIds.has(p.pool) && !socialIds.has(p.pool));
-        const groups = [
-          { key: 'cli', title: '桌面 / CLI', list: cliPools },
-          { key: 'web', title: 'Web 桥接', list: webPools },
-          ...(socialPools.length > 0 ? [{ key: 'social', title: '社交媒体', list: socialPools }] : []),
-          ...(extraPools.length > 0 ? [{ key: 'plugin', title: '扩展平台', list: extraPools }] : []),
-        ].filter((g) => g.list.length > 0);
+      {/* VIEW 1: Account Pool Home (Core Foundation + Installed Plugins Apple Bento Grid) */}
+      {isHomeView && (
+        <div className="mx-auto max-w-6xl space-y-6">
+          {/* Home Header */}
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h1 className="text-xl font-semibold tracking-tight text-slate-100">账号池中心</h1>
+              <p className="mt-0.5 text-xs text-slate-400">
+                核心邮箱固化底座 + {allPools.length} 个已安装平台插件 · 单击任意卡片进入专属工作台
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => onSelectPool('plugin-store')}
+              className="inline-flex items-center gap-1.5 rounded-xl bg-cyan-500 px-3.5 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-cyan-400"
+            >
+              <Store className="h-3.5 w-3.5" />
+              插件生态市场
+            </button>
+          </div>
 
-        const shortLabelMap = {
-          antigravity: 'Antigravity',
-          workbuddy: 'WorkBuddy',
-          chatgpt: 'ChatGPT / Codex',
-          claude: 'Claude CLI',
-          cursor: 'Cursor',
-          'chatgpt-web': 'ChatGPT Web',
-          'gemini-web': 'Gemini Web',
-          'deepseek-web': 'DeepSeek Web',
-          'google-web': 'Google AI Mode',
-          'google-media': '音视频创作池',
-          'social-mobile': '社交媒体手机池',
-          aistudio: 'AI Studio',
-          onemin: '1min.AI',
-          apinex: 'APInex',
-          zemith: 'Zemith',
-          parallax: 'Parallax',
-          overchat: 'Overchat',
-        };
-
-        const gk = emailSteward?.gmail_keepalive || {};
-        const esSum = emailSteward?.summary || {};
-        const esCfg = emailSteward?.config || {};
-        const stewardEnabled = esCfg.enabled !== false;
-        const stewardRunning = stewardBusy || stewardJob?.status === 'running';
-        const stewardLogs = Array.isArray(stewardJob?.logs) ? stewardJob.logs : [];
-        const stewardLastLine = stewardLogs.length > 0 ? stewardLogs[stewardLogs.length - 1] : '';
-        const s7dInfo = emailSteward?.solidification_7d || esSum?.solidification_7d || {};
-        const sealedCnt = Number(gk.sealed ?? 0);
-        const gmailTotal = Number(gk.total ?? 0);
-        const stagedCnt = Number(gk.staged ?? 0);
-        const unsealedCnt = Number(gk.unsealed ?? 0);
-        const sealed7dTotal = Number(gk.sealed_7d_total ?? s7dInfo.sealed_7d_total ?? sealedCnt);
-        const dropped7dCnt = Number(gk.dropped_7d_count ?? s7dInfo.dropped_7d_count ?? 0);
-        const dropped7dEmails = Array.isArray(gk.dropped_7d_emails)
-          ? gk.dropped_7d_emails
-          : (Array.isArray(s7dInfo.dropped_7d_emails) ? s7dInfo.dropped_7d_emails : []);
-
-        return (
-          <div className="space-y-3">
-            {/* Hero Email Vault & Steward Foundation Card */}
-            <div className={`rounded-xl border p-3.5 transition ${
-              isEmailView
-                ? 'border-emerald-400/70 bg-gradient-to-r from-emerald-950/60 via-[#0d1927] to-cyan-950/45 shadow-[0_0_24px_rgba(16,185,129,0.12)]'
-                : 'border-emerald-500/40 bg-gradient-to-r from-emerald-950/40 via-[#0c1423] to-cyan-950/30'
-            }`}>
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="space-y-1.5 min-w-0">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 p-1.5 text-emerald-300">
-                      <Lock className="h-4 w-4" />
-                    </div>
-                    <span className="text-sm font-semibold text-emerald-100">邮箱基座 · 永久固化中心 & 账号管家</span>
-                    <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
-                      全池核心依赖
-                    </span>
-                    <span className={`rounded border px-2 py-0.5 text-[11px] font-medium tabular-nums ${
-                      sealedCnt > 0
-                        ? 'border-emerald-400/45 bg-emerald-500/15 text-emerald-200'
-                        : 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                    }`}>
-                      🔒 已永久固化 {sealedCnt}/{gmailTotal}
-                    </span>
-                    {sealed7dTotal > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          try { window.sessionStorage.setItem('agui_email_cap_jump', 'gmail_sealed_7d'); } catch {}
-                          window.dispatchEvent(new CustomEvent('agui-email-cap-jump', { detail: 'gmail_sealed_7d' }));
-                          onSelectPool?.('__email__');
-                        }}
-                        className="rounded border border-cyan-400/45 bg-cyan-500/15 px-2 py-0.5 text-[11px] font-medium text-cyan-100 hover:bg-cyan-500/25 tabular-nums"
-                        title="管家 7 天固化记忆账本：记录近 7 天内所有成功永久固化过的账号（点击查看清单）"
-                      >
-                        📅 7天已固化 {sealed7dTotal}
-                      </button>
-                    )}
-                    {dropped7dCnt > 0 ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          try { window.sessionStorage.setItem('agui_email_cap_jump', 'gmail_dropped_investigate'); } catch {}
-                          window.dispatchEvent(new CustomEvent('agui-email-cap-jump', { detail: 'gmail_dropped_investigate' }));
-                          onSelectPool?.('__email__');
-                        }}
-                        className="rounded border border-rose-500/65 bg-rose-500/20 px-2 py-0.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/30 tabular-nums animate-pulse"
-                        title={`近 7 天曾固化但当前掉固化的账号 (${dropped7dCnt} 个)：${dropped7dEmails.join(', ')}（点击一键定位并重固化）`}
-                      >
-                        ⚠️ 7天掉固化 {dropped7dCnt} (调查/自愈) →
-                      </button>
-                    ) : sealed7dTotal > 0 ? (
-                      <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300 tabular-nums">
-                        ✅ 7天零掉固化
-                      </span>
-                    ) : null}
-                    {stagedCnt > 0 && (
-                      <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200 tabular-nums">
-                        🟡 待固化 {stagedCnt}
-                      </span>
-                    )}
-                    {unsealedCnt > 0 && (
-                      <span className="rounded border border-slate-700 bg-slate-900/90 px-2 py-0.5 text-[11px] text-slate-300 tabular-nums">
-                        ⚪ 未固化 {unsealedCnt}
-                      </span>
-                    )}
-                    {Number(esSum.total || 0) > 0 && (
-                      <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200 tabular-nums">
-                        2FA/邮箱 {esSum.with_2fa || 0}/{esSum.total}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-slate-400">
-                    <label className="inline-flex items-center gap-1.5 cursor-pointer text-slate-200">
-                      <input
-                        type="checkbox"
-                        checked={stewardEnabled}
-                        onChange={(e) => handleToggleStewardSchedule(e.target.checked)}
-                        className="rounded border-slate-600 bg-slate-900 accent-emerald-500"
-                      />
-                      <span>
-                        定时管家：{stewardEnabled ? `已开启（每 ${esCfg.interval_min || 30} 分钟自动巡检）` : '已暂停'}
-                      </span>
-                    </label>
-                    <span>流程：采集 Chrome 账号 → 有效会话 HTTP 秒固化 → 已固化邮箱自动导入全平台</span>
-                    {Number(esCfg.last_steward_at || esCfg.last_tick_at || 0) > 0 && (
-                      <span className="text-slate-400 tabular-nums">
-                        上次巡检: {fmtTs(esCfg.last_steward_at || esCfg.last_tick_at)}
-                      </span>
-                    )}
-                  </div>
-                  {stewardLastLine && (
-                    <div className="truncate max-w-3xl font-mono text-[10px] text-cyan-300/90">
-                      {stewardLastLine}
-                    </div>
-                  )}
+          {/* Core Foundation Bento Card */}
+          <section className="rounded-2xl border border-emerald-500/35 bg-gradient-to-br from-emerald-950/35 via-[#0c1424] to-[#0a1220] p-5 shadow-sm">
+            <div className="flex flex-wrap items-center justify-between gap-4">
+              <div className="flex items-start gap-3.5 sm:items-center min-w-0">
+                <div className="flex h-12 w-12 shrink-0 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300 shadow-sm">
+                  <Lock className="h-5 w-5" />
                 </div>
-
-                <div className="flex flex-wrap items-center gap-2 shrink-0">
-                  <button
-                    type="button"
-                    disabled={stewardRunning}
-                    onClick={handleRunStewardNow}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition ${
-                      stewardRunning
-                        ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200 cursor-wait'
-                        : 'border-cyan-500/55 bg-cyan-500/15 text-cyan-100 hover:bg-cyan-500/25'
-                    }`}
-                    title="立即在后台执行一次全自动管家：采集 ThinkBook & 本机 Chrome → HTTP/凭据固化待完成邮箱 → 派发已固化邮箱登录导入全平台"
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${stewardRunning ? 'animate-spin' : ''}`} />
-                    <span>{stewardRunning ? '管家巡检中...' : '立即执行管家巡检'}</span>
-                  </button>
-                  <button
-                    key="by-email"
-                    type="button"
-                    onClick={() => onSelectPool('by-email')}
-                    className={`inline-flex items-center gap-1.5 rounded-lg border px-3.5 py-1.5 text-xs font-semibold transition ${
-                      isEmailView
-                        ? 'border-emerald-400 bg-emerald-500 text-slate-950 shadow-sm'
-                        : 'border-emerald-400/60 bg-emerald-500/20 text-emerald-100 hover:bg-emerald-500/30'
-                    }`}
-                  >
-                    <Mail className="h-3.5 w-3.5" />
-                    <span>{isEmailView ? '正在查看 · 邮箱固化总账' : '打开邮箱固化总账 · 2FA · 管家日志'}</span>
-                  </button>
+                <div className="min-w-0 space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="text-base font-semibold text-emerald-50">核心底座 · 邮箱永久固化中心 & 账号管家</h2>
+                    <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300">
+                      系统核心 · 全池依赖
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-400">
+                    统一托管 Google / 邮箱根会话与 2FA 保险箱，向已安装平台插件提供安全免密导入与自动保活
+                  </p>
                 </div>
               </div>
-            </div>
 
-            <div className="rounded-xl border border-slate-800/90 bg-[#0c1220] p-3 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/80 pb-2">
-                <div className="flex items-center gap-2">
-                  <span className="text-xs font-semibold text-slate-200">选择账号池</span>
-                  <span className="text-[11px] text-slate-500">基于上方已固化邮箱扩展至各 AI 客户端、Web 桥接通道与扩展平台</span>
-                </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    key="free-plugins"
-                    type="button"
-                    onClick={() => onSelectPool('free-plugins')}
-                  className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                    isFreePluginsView
-                      ? 'border-amber-500/60 bg-amber-500/15 text-amber-200 shadow-sm'
-                      : 'border-slate-700/80 bg-[#090d16] text-slate-300 hover:border-cyan-500/40 hover:text-cyan-200'
+              <div className="flex flex-wrap items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  disabled={stewardRunning}
+                  onClick={handleRunStewardNow}
+                  className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-1.5 text-xs font-medium transition ${
+                    stewardRunning
+                      ? 'border-cyan-500/50 bg-cyan-500/20 text-cyan-200 cursor-wait'
+                      : 'border-slate-700 bg-[#0f172a] text-slate-200 hover:border-cyan-500/50 hover:bg-slate-800'
                   }`}
-                  title="按需启用或卸载免费额度模型平台插件（AI Studio / 1min.AI / APInex / Zemith / Parallax / Overchat）"
                 >
-                  <Plug className="h-3.5 w-3.5 text-cyan-400" />
-                  <span>扩展平台插件</span>
+                  <RefreshCw className={`h-3.5 w-3.5 ${stewardRunning ? 'animate-spin' : ''}`} />
+                  {stewardRunning ? '巡检中...' : '立即巡检'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onSelectPool('by-email')}
+                  className="inline-flex items-center gap-1.5 rounded-xl border border-emerald-500/45 bg-emerald-500/15 px-3.5 py-1.5 text-xs font-semibold text-emerald-100 transition hover:bg-emerald-500/25"
+                >
+                  打开固化总账 →
                 </button>
               </div>
             </div>
 
-            <div className="space-y-2">
-              {groups.map((grp) => (
-                <div key={grp.key} className="flex flex-wrap items-center gap-1.5">
-                  <span className="w-20 shrink-0 text-[11px] font-medium text-slate-500">
-                    {grp.title}
-                  </span>
-                  <div className="flex flex-1 flex-wrap items-center gap-1.5">
-                    {grp.list.map((p) => {
-                      const isSelected = activePool === p.pool;
-                      const isRunningBg = Boolean(runningReloginPools[p.pool]);
-                      const okCount = p.summary?.ok ?? 0;
-                      const totalCount = p.summary?.total ?? 0;
-                      return (
-                        <button
-                          key={p.pool}
-                          type="button"
-                          onClick={() => onSelectPool(p.pool)}
-                          title={p.label}
-                          className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition ${
-                            isSelected
-                              ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100 shadow-sm'
-                              : 'border-slate-800 bg-[#090d16]/90 text-slate-300 hover:border-slate-700 hover:bg-slate-800/60 hover:text-slate-100'
-                          }`}
-                        >
-                          {isRunningBg && (
-                            <span
-                              className="h-1.5 w-1.5 rounded-full bg-cyan-400 animate-pulse"
-                              title="该账号池后台正在重登中"
-                            />
-                          )}
-                          <PlatformLogo id={p.pool} size="sm" />
-                          <span>{shortLabelMap[p.pool] || p.label}</span>
-                          <span
-                            className={`rounded px-1.5 py-0.2 text-[10px] tabular-nums ${
-                              okCount > 0
-                                ? (isSelected ? 'bg-cyan-950/80 text-emerald-300' : 'bg-slate-900 text-emerald-400')
-                                : 'bg-slate-900 text-slate-500'
-                            }`}
-                          >
-                            {okCount}/{totalCount}
-                          </span>
-                        </button>
-                      );
-                    })}
-                  </div>
+            <div className="mt-4 grid grid-cols-2 gap-2.5 border-t border-emerald-500/15 pt-4 sm:grid-cols-4">
+              <div className="rounded-xl border border-slate-800/80 bg-[#090f1b]/80 px-3.5 py-2.5">
+                <div className="text-[11px] text-slate-400">永久固化 Gmail</div>
+                <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-emerald-300">
+                  {sealedCnt}<span className="text-xs font-normal text-slate-500"> / {gmailTotal}</span>
                 </div>
-              ))}
-            </div>
-          </div>
-          </div>
-        );
-      })()}
+                {(stagedCnt > 0 || unsealedCnt > 0) && (
+                  <div className="mt-0.5 text-[10px] text-slate-500 tabular-nums">待固化 {stagedCnt} · 未固化 {unsealedCnt}</div>
+                )}
+              </div>
 
-      {emailViewVisited && (
-        <div className={isEmailView ? '' : 'hidden'}>
-          <EmailDirectoryTab isActive={isActive && isEmailView} onSwitchPool={onSelectPool} onOpenRemoteDesktop={onOpenRemoteDesktop} onRefreshOverview={onRefreshOverview} notify={notify} />
+              <div className="rounded-xl border border-slate-800/80 bg-[#090f1b]/80 px-3.5 py-2.5">
+                <div className="text-[11px] text-slate-400">2FA / 全量邮箱</div>
+                <div className="mt-1 font-mono text-lg font-semibold tabular-nums text-cyan-200">
+                  {esSum.with_2fa || 0}<span className="text-xs font-normal text-slate-500"> / {esSum.total || 0}</span>
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-500">独立保险箱隔离存储</div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  if (dropped7dCnt > 0) {
+                    try { window.sessionStorage.setItem('agui_email_cap_jump', 'gmail_dropped_investigate'); } catch {}
+                    window.dispatchEvent(new CustomEvent('agui-email-cap-jump', { detail: 'gmail_dropped_investigate' }));
+                  }
+                  onSelectPool('by-email');
+                }}
+                className={`rounded-xl border px-3.5 py-2.5 text-left transition ${
+                  dropped7dCnt > 0
+                    ? 'border-rose-500/45 bg-rose-950/25 hover:bg-rose-950/40'
+                    : 'border-slate-800/80 bg-[#090f1b]/80 hover:border-slate-700'
+                }`}
+                title={dropped7dCnt > 0 ? `掉固化账号: ${dropped7dEmails.join(', ')}` : '近7天固化稳定'}
+              >
+                <div className="text-[11px] text-slate-400">近 7 天掉固化</div>
+                <div className={`mt-1 font-mono text-lg font-semibold tabular-nums ${dropped7dCnt > 0 ? 'text-rose-300' : 'text-emerald-300'}`}>
+                  {dropped7dCnt}
+                  <span className="ml-1 font-sans text-xs font-normal text-slate-400">
+                    {dropped7dCnt > 0 ? '点击调查' : (sealed7dTotal > 0 ? '零掉线' : '稳定')}
+                  </span>
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-500">7天已固化 {sealed7dTotal}</div>
+              </button>
+
+              <div className="rounded-xl border border-slate-800/80 bg-[#090f1b]/80 px-3.5 py-2.5">
+                <div className="text-[11px] text-slate-400">定时自动管家</div>
+                <label className="mt-1.5 flex cursor-pointer items-center gap-2 text-xs font-medium text-slate-200">
+                  <input
+                    type="checkbox"
+                    checked={stewardEnabled}
+                    onChange={(e) => handleToggleStewardSchedule(e.target.checked)}
+                    className="rounded border-slate-600 bg-slate-900 accent-emerald-500"
+                  />
+                  <span>{stewardEnabled ? `每 ${esCfg.interval_min || 30}m 巡检` : '已暂停'}</span>
+                </label>
+                {Number(esCfg.last_steward_at || esCfg.last_tick_at || 0) > 0 && (
+                  <div className="mt-0.5 truncate text-[10px] text-slate-500 tabular-nums">
+                    上次: {fmtTs(esCfg.last_steward_at || esCfg.last_tick_at)}
+                  </div>
+                )}
+              </div>
+            </div>
+
+            {stewardLastLine && (
+              <div className="mt-3 truncate rounded-lg border border-cyan-500/20 bg-slate-950/60 px-3 py-1.5 font-mono text-[10.5px] text-cyan-300/90">
+                {stewardLastLine}
+              </div>
+            )}
+          </section>
+
+          {/* Installed Platform Plugins Bento Grid */}
+          <section className="space-y-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {[
+                  { id: 'all', label: `全部已装 (${allPools.length})` },
+                  { id: 'cli', label: '桌面与 CLI' },
+                  { id: 'web', label: 'Web 桥接' },
+                  { id: 'media', label: '社媒与创作' },
+                  { id: 'api', label: 'API 与扩展' },
+                ].map((c) => (
+                  <button
+                    key={c.id}
+                    type="button"
+                    onClick={() => setHomeCategory(c.id)}
+                    className={`rounded-full border px-3 py-1 text-xs font-medium transition ${
+                      homeCategory === c.id
+                        ? 'border-slate-200 bg-slate-100 text-slate-950'
+                        : 'border-slate-800 bg-[#0e1526] text-slate-400 hover:border-slate-700 hover:text-slate-200'
+                    }`}
+                  >
+                    {c.label}
+                  </button>
+                ))}
+              </div>
+              <span className="text-[11px] text-slate-500">单击卡片进入插件专属工作台</span>
+            </div>
+
+            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3">
+              {filteredHomePools.map((p) => {
+                const okCount = Number(p?.summary?.ok || 0);
+                const totalCount = Number(p?.summary?.total || 0);
+                const cdCount = Number(p?.summary?.cooldown || 0);
+                const invCount = Number(p?.summary?.invalid || 0);
+                const pct = totalCount > 0 ? Math.round((okCount / totalCount) * 100) : 0;
+                const catKey = POOL_CAT_MAP[p.pool] || 'api';
+                const isRunningBg = Boolean(runningReloginPools[p.pool]);
+
+                return (
+                  <div
+                    key={p.pool}
+                    role="button"
+                    tabIndex={0}
+                    onClick={() => onSelectPool(p.pool)}
+                    onKeyDown={(e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); onSelectPool(p.pool); } }}
+                    className="group flex cursor-pointer flex-col justify-between gap-3.5 rounded-2xl border border-slate-800/90 bg-[#0d1424] p-4 shadow-sm transition hover:border-cyan-500/50 hover:bg-[#10192d]"
+                  >
+                    <div className="space-y-2.5">
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <PlatformPluginIcon id={p.pool} size="md" />
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5">
+                              <h3 className="truncate text-sm font-semibold text-slate-100">
+                                {SHORT_LABEL[p.pool] || p.label}
+                              </h3>
+                              {isRunningBg && (
+                                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-cyan-400" title="后台正在重登" />
+                              )}
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-slate-400">
+                              {CAT_LABEL[catKey]} · <span className="font-mono text-slate-500">{p.kind}</span>
+                            </div>
+                          </div>
+                        </div>
+                        <span className={`shrink-0 rounded-full border px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums ${
+                          okCount > 0
+                            ? 'border-emerald-500/30 bg-emerald-500/10 text-emerald-300'
+                            : 'border-slate-700 bg-slate-900 text-slate-400'
+                        }`}>
+                          {okCount}/{totalCount}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 tabular-nums">
+                        <span>有效 <strong className="text-emerald-300">{okCount}</strong></span>
+                        {cdCount > 0 && <span>冷却 <strong className="text-amber-300">{cdCount}</strong></span>}
+                        {invCount > 0 && <span>待重登 <strong className="text-rose-300">{invCount}</strong></span>}
+                        <span className="ml-auto font-mono text-[10.5px] text-slate-500">{pct}%</span>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 border-t border-slate-800/80 pt-2.5">
+                      <div className="h-1.5 w-full overflow-hidden rounded-full bg-slate-800/90">
+                        <div
+                          className={`h-full rounded-full transition-all ${pct >= 50 ? 'bg-emerald-400' : pct > 0 ? 'bg-amber-400' : 'bg-slate-600'}`}
+                          style={{ width: `${pct}%` }}
+                        />
+                      </div>
+                      <div className="flex items-center justify-between gap-2 text-[11.5px]">
+                        <span className="truncate text-slate-400">
+                          当前: <strong className="font-mono font-medium text-slate-200">{p.active || '未激活'}</strong>
+                        </span>
+                        <span className="shrink-0 font-medium text-cyan-300 transition group-hover:translate-x-0.5">
+                          进入管理 →
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+                );
+              })}
+
+              {/* Add plugin card */}
+              <button
+                type="button"
+                onClick={() => onSelectPool('plugin-store')}
+                className="flex min-h-[158px] flex-col items-center justify-center gap-2 rounded-2xl border border-dashed border-slate-700/80 bg-transparent p-4 text-center transition hover:border-cyan-500/50 hover:bg-[#0d1424]/70"
+              >
+                <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-slate-800/80 text-cyan-300">
+                  <Plus className="h-5 w-5" />
+                </div>
+                <div className="text-sm font-semibold text-slate-200">从插件生态市场添加平台</div>
+                <div className="text-[11px] text-slate-400">浏览全部 17 个平台插件 · 一键安装或卸载</div>
+              </button>
+            </div>
+          </section>
         </div>
       )}
 
-      {pluginsViewVisited && (
-        <div className={isFreePluginsView ? '' : 'hidden'}>
-          <FreePlatformPluginsPane
-            isActive={isActive && isFreePluginsView}
-            onSelectPool={onSelectPool}
+      {/* VIEW 2: Core Email Vault Directory */}
+      {isEmailView && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 pb-3">
+            <div className="flex flex-wrap items-center gap-2.5">
+              <button
+                type="button"
+                onClick={goHome}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:bg-slate-800/80"
+              >
+                <ArrowLeft className="h-3.5 w-3.5" />
+                返回账号池主页
+              </button>
+              <span className="text-xs text-slate-500">账号池中心 /</span>
+              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
+                <Lock className="h-3.5 w-3.5" />
+                核心底座 · 邮箱永久固化总账
+              </span>
+            </div>
+          </div>
+          <EmailDirectoryTab
+            isActive={isActive && isEmailView}
+            onSwitchPool={onSelectPool}
             onOpenRemoteDesktop={onOpenRemoteDesktop}
             onRefreshOverview={onRefreshOverview}
-            onNavigateGateway={onNavigate ? () => onNavigate('gateway') : undefined}
             notify={notify}
           />
         </div>
       )}
 
-      {Array.from(visitedPools).filter((pk) => poolNamesSet.has(pk)).map((poolKey) => (
-        <div key={poolKey} className={!isEmailView && !isFreePluginsView && activePool === poolKey ? 'space-y-4' : 'hidden'}>
+      {/* VIEW 3: Unified Plugin Store */}
+      {isStoreView && (
+        <PluginStorePane
+          isActive={isActive && isStoreView}
+          onNavigateHome={goHome}
+          onOpenPlugin={onSelectPool}
+          onOpenRemoteDesktop={onOpenRemoteDesktop}
+          onRefreshOverview={onRefreshOverview}
+          onNavigateGateway={onNavigate ? () => onNavigate('gateway') : undefined}
+          notify={notify}
+        />
+      )}
+
+      {/* VIEW 4: Focused Single-Plugin Workspace (Zero stacked global banners!) */}
+      {isPluginDetailView && (
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 pb-3">
+          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+            <button
+              type="button"
+              onClick={goHome}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:bg-slate-800/80"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              返回账号池主页
+            </button>
+            <span className="hidden text-xs text-slate-500 sm:inline">账号池中心 /</span>
+            <div className="flex items-center gap-2 min-w-0">
+              <PlatformLogo id={activePool} size="sm" />
+              <span className="truncate text-sm font-semibold text-slate-100">
+                {SHORT_LABEL[activePool] || activePoolObj?.label || activePool}
+              </span>
+              <span className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 sm:inline-flex">
+                <ShieldCheck className="h-3 w-3" />
+                官方插件
+              </span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => onSelectPool('plugin-store')}
+            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-100"
+          >
+            <Store className="h-3.5 w-3.5" />
+            管理插件 / 市场
+          </button>
+        </div>
+      )}
+
+      {mountedPoolKeys.map((poolKey) => (
+        <div key={poolKey} className={isPluginDetailView && activePool === poolKey ? 'space-y-4' : 'hidden'}>
           <SinglePoolPane
             activePool={poolKey}
-            isActive={!isEmailView && !isFreePluginsView && activePool === poolKey}
+            isActive={isActive && isPluginDetailView && activePool === poolKey}
             onSelectPool={onSelectPool}
             onOpenRemoteDesktop={onOpenRemoteDesktop}
             onRefreshOverview={onRefreshOverview}
@@ -1155,7 +1290,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
     revealing: false,
     copiedKey: '',
   });
-  const detailCacheRef = useRef({});
+  const detailCacheRef = { current: POOL_DETAIL_MEM_CACHE };
 
   const FREE_PLUGIN_POOLS = ['aistudio', 'onemin', 'apinex', 'zemith', 'parallax', 'overchat'];
   const RELOGIN_POOLS = ['chatgpt-web', 'gemini-web', 'deepseek-web', 'google-web', 'google-media', 'antigravity', 'workbuddy', 'chatgpt', 'claude', 'cursor', ...FREE_PLUGIN_POOLS];
@@ -8276,8 +8411,11 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                     </div>
                     <div className="w-full">
                       <RemoteDesktopViewer
+                        key={`${j.job_id}:${hTarget}`}
                         active={isActive}
                         target={hTarget}
+                        lockedTarget={String(hTarget || '').startsWith('vdesk:')}
+                        hideTargetBar={String(hTarget || '').startsWith('vdesk:')}
                         onClose={() => cancelPoolToolJob(item)}
                       />
                     </div>
@@ -8719,8 +8857,11 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                     </div>
                     <div className="w-full">
                       <RemoteDesktopViewer
+                        key={`${rj.job_id}:${hTarget}`}
                         active={isActive}
                         target={hTarget}
+                        lockedTarget={String(hTarget || '').startsWith('vdesk:')}
+                        hideTargetBar={String(hTarget || '').startsWith('vdesk:')}
                         onClose={() => cancelReloginJob(rj.pool, rj.job_id)}
                       />
                     </div>

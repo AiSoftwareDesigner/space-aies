@@ -547,6 +547,9 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
     newPassword: '',
     newRecoveryEmail: '',
     currentTotpInput: '',
+    liveCodeInput: '',
+    sendingInput: false,
+    showInlineDesktop: false,
     rotate2fa: false,
     error: '',
   });
@@ -554,7 +557,12 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
   const lastBoundaryRefreshRef = useRef(0);
   const drawerEmailRef = useRef('');
   const localPopupImportingRef = useRef('');
+  const dirInFlightRef = useRef(null);
+  const totpInFlightRef = useRef(false);
+  const dataRef = useRef(null);
+  const silentFailCountRef = useRef(0);
   drawerEmailRef.current = drawer.open ? drawer.email : '';
+  dataRef.current = data;
 
   useEffect(() => {
     try {
@@ -566,27 +574,114 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
   }, [scopeFilter, providerFilter, capFilter, search, sortBy]);
 
   const loadDirectory = useCallback(async ({ silent = false } = {}) => {
+    if (silent && dirInFlightRef.current) {
+      return dirInFlightRef.current;
+    }
     if (silent) setRefreshing(true);
     else setLoading(true);
-    try {
-      const res = await apiFetch('/api/emails?scope=all');
-      setData(res);
-      setNowSec(Math.floor(Date.now() / 1000));
-      // Sync open drawer metadata silently if open
-      const curEm = drawerEmailRef.current;
-      if (curEm && Array.isArray(res?.emails)) {
-        const updatedRow = res.emails.find((r) => r.canonical_email === curEm);
-        if (updatedRow) {
-          setDrawer((prev) => (prev.open && prev.email === curEm ? { ...prev, detail: updatedRow } : prev));
+    const run = (async () => {
+      try {
+        let res = null;
+        let lastErr = null;
+        for (let attempt = 0; attempt < 3; attempt++) {
+          try {
+            res = await apiFetch('/api/emails?scope=all', { timeoutMs: 25000 });
+            lastErr = null;
+            break;
+          } catch (err) {
+            lastErr = err;
+            const msg = String(err?.message || '');
+            const isTransient = err?.name === 'TypeError' || /NetworkError|Failed to fetch|Load failed|fetch|请求超时/i.test(msg);
+            if (!isTransient || attempt >= 2) throw err;
+            await new Promise((r) => setTimeout(r, attempt === 0 ? 800 : 1600));
+          }
         }
+        if (lastErr) throw lastErr;
+        silentFailCountRef.current = 0;
+        setData(res);
+        setNowSec(Math.floor(Date.now() / 1000));
+        // Sync open drawer metadata silently if open
+        const curEm = drawerEmailRef.current;
+        if (curEm && Array.isArray(res?.emails)) {
+          const updatedRow = res.emails.find((r) => r.canonical_email === curEm);
+          if (updatedRow) {
+            setDrawer((prev) => (prev.open && prev.email === curEm ? { ...prev, detail: updatedRow } : prev));
+          }
+        }
+      } catch (err) {
+        silentFailCountRef.current += 1;
+        const hasCachedData = Boolean(dataRef.current?.emails?.length);
+        if (!silent || !hasCachedData || silentFailCountRef.current >= 2) {
+          notify(`加载邮箱分类总账失败: ${err.message}`, 'error');
+        }
+      } finally {
+        setLoading(false);
+        setRefreshing(false);
+        dirInFlightRef.current = null;
+      }
+    })();
+    dirInFlightRef.current = run;
+    return run;
+  }, [notify]);
+
+  const refreshTotps = useCallback(async () => {
+    if (totpInFlightRef.current) return;
+    totpInFlightRef.current = true;
+    try {
+      const res = await apiFetch('/api/emails/totp', { timeoutMs: 8000 });
+      const tmap = res?.totps;
+      if (!tmap || typeof tmap !== 'object') return;
+      setData((prev) => {
+        if (!prev || !Array.isArray(prev.emails)) return prev;
+        let changed = false;
+        const nextEmails = prev.emails.map((row) => {
+          const upd = tmap[row.canonical_email];
+          if (!upd) return row;
+          if (
+            row.totp?.code === upd.totp?.code
+            && row.totp?.generated_at === upd.totp?.generated_at
+            && row.totp_old?.code === upd.totp_old?.code
+          ) {
+            return row;
+          }
+          changed = true;
+          return {
+            ...row,
+            has_totp: Boolean(upd.has_totp),
+            totp: upd.totp,
+            has_totp_old: Boolean(upd.has_totp_old),
+            totp_old: upd.totp_old,
+          };
+        });
+        return changed ? { ...prev, emails: nextEmails } : prev;
+      });
+      setNowSec(Math.floor(Date.now() / 1000));
+      const curEm = drawerEmailRef.current;
+      if (curEm && tmap[curEm]) {
+        const upd = tmap[curEm];
+        setDrawer((prev) => (
+          prev.open && prev.email === curEm && prev.detail
+            ? {
+                ...prev,
+                detail: {
+                  ...prev.detail,
+                  has_totp: Boolean(upd.has_totp),
+                  totp: upd.totp,
+                  has_totp_old: Boolean(upd.has_totp_old),
+                  totp_old: upd.totp_old,
+                },
+              }
+            : prev
+        ));
       }
     } catch (err) {
-      notify(`加载邮箱分类总账失败: ${err.message}`, 'error');
+      if (/404|Not found/i.test(String(err?.message || ''))) {
+        loadDirectory({ silent: true });
+      }
     } finally {
-      setLoading(false);
-      setRefreshing(false);
+      totpInFlightRef.current = false;
     }
-  }, [notify]);
+  }, [loadDirectory]);
 
   useEffect(() => {
     loadDirectory();
@@ -595,20 +690,21 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
   useEffect(() => {
     const jobId = acctOps.job?.job_id;
     const st = acctOps.job?.status;
-    if (!jobId || st !== 'running') return undefined;
+    if (!jobId || (st !== 'running' && st !== 'waiting_input')) return undefined;
     const t = setInterval(async () => {
       try {
         const res = await apiFetch(`/api/emails/gmail/account-ops/${encodeURIComponent(jobId)}`);
         setAcctOps((p) => ({
           ...p,
           job: res,
-          busy: res.status === 'running',
+          busy: res.status === 'running' || res.status === 'waiting_input',
+          showInlineDesktop: (res.status === 'running' || res.status === 'waiting_input') ? p.showInlineDesktop : false,
           error: res.error || '',
         }));
         if (res.status === 'succeeded') {
           const ch = (res.changed_fields || []).join(', ') || '身份已核验';
           notify(`Google 远程修改并回读同步完成 (${ch})`, 'success');
-          setAcctOps((p) => ({ ...p, currentTotpInput: '' }));
+          setAcctOps((p) => ({ ...p, currentTotpInput: '', liveCodeInput: '', showInlineDesktop: false }));
           const nextRow = res.detail?.email || res.detail;
           if (nextRow) {
             setDrawer((p) => (p.open && p.email === res.email ? { ...p, detail: nextRow } : p));
@@ -662,9 +758,9 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
     });
     if (anyExpired && nowSec - lastBoundaryRefreshRef.current >= 10) {
       lastBoundaryRefreshRef.current = nowSec;
-      loadDirectory({ silent: true });
+      refreshTotps();
     }
-  }, [isActive, nowSec, data, loadDirectory]);
+  }, [isActive, nowSec, data, refreshTotps]);
 
   // Poll live mail verification code job
   useEffect(() => {
@@ -1142,7 +1238,10 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
       newPassword: '',
       newRecoveryEmail: row?.recovery_email || '',
       currentTotpInput: '',
-      rotate2fa: false,
+      liveCodeInput: '',
+      sendingInput: false,
+      showInlineDesktop: false,
+      rotate2fa: Boolean(row?.gmail_session?.totp_mismatch),
       error: '',
     });
 
@@ -1835,7 +1934,11 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
     if (!canon) return;
     setAcctOps((p) => ({ ...p, busy: true, error: '' }));
     try {
-      const payload = { email: canon, op: opts.op || 'verify_session' };
+      const payload = {
+        email: canon,
+        op: opts.op || 'verify_session',
+        interactive_handoff: true,
+      };
       if (opts.new_password) payload.new_password = opts.new_password;
       if (opts.new_recovery_email) payload.new_recovery_email = opts.new_recovery_email;
       if (opts.rotate_2fa) payload.rotate_2fa = true;
@@ -1852,11 +1955,56 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
         method: 'POST',
         body: JSON.stringify(payload),
       });
-      setAcctOps((p) => ({ ...p, busy: res.status === 'running', job: res, error: res.error || '' }));
+      setAcctOps((p) => ({
+        ...p,
+        busy: res.status === 'running' || res.status === 'waiting_input',
+        job: res,
+        liveCodeInput: '',
+        error: res.error || '',
+      }));
       notify(`已启动 Gmail 实操任务 (${payload.op})`, 'info');
     } catch (err) {
       setAcctOps((p) => ({ ...p, busy: false, error: err.message }));
       notify(`启动 Gmail 实操任务失败: ${err.message}`, 'error');
+    }
+  }
+
+  async function submitGmailAccountOpInput(actionOrOpts = {}) {
+    const jobId = acctOps.job?.job_id;
+    if (!jobId) return;
+    const body = typeof actionOrOpts === 'string'
+      ? { action: actionOrOpts }
+      : { input: String(actionOrOpts.input ?? acctOps.liveCodeInput ?? '').trim() };
+    if (!body.action && !body.input) {
+      notify('请先输入 6 位动态验证码或新 Base32 密钥', 'warning');
+      return;
+    }
+    setAcctOps((p) => ({ ...p, sendingInput: true }));
+    try {
+      await apiFetch(`/api/emails/gmail/account-ops/${encodeURIComponent(jobId)}/input`, {
+        method: 'POST',
+        body: JSON.stringify(body),
+      });
+      setAcctOps((p) => ({ ...p, sendingInput: false, liveCodeInput: body.action ? p.liveCodeInput : '' }));
+      notify(body.action === 'continue' ? '已通知后台继续检测并执行修改...' : '已提交验证码，正在自动验证并继续后续修改...', 'info');
+    } catch (err) {
+      setAcctOps((p) => ({ ...p, sendingInput: false }));
+      notify(`提交失败: ${err.message}`, 'error');
+    }
+  }
+
+  async function cancelGmailAccountOp() {
+    const jobId = acctOps.job?.job_id;
+    if (!jobId) return;
+    try {
+      const res = await apiFetch(`/api/emails/gmail/account-ops/${encodeURIComponent(jobId)}/cancel`, {
+        method: 'POST',
+        body: '{}',
+      });
+      setAcctOps((p) => ({ ...p, busy: false, showInlineDesktop: false, job: res }));
+      notify('已取消当前 Google 实操任务', 'info');
+    } catch (err) {
+      notify(`取消失败: ${err.message}`, 'error');
     }
   }
 
@@ -3192,8 +3340,11 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
                         {!isSaving && (
                           <div className="w-full">
                             <RemoteDesktopViewer
+                              key={`${sj.job_id}:${sj.handoff_target || 'recovery'}`}
                               active={isActive}
                               target={sj.handoff_target || 'recovery'}
+                              lockedTarget={String(sj.handoff_target || '').startsWith('vdesk:')}
+                              hideTargetBar={String(sj.handoff_target || '').startsWith('vdesk:')}
                               onClose={() => cancelSealJob(sj.job_id)}
                             />
                           </div>
@@ -4692,6 +4843,13 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
                           style={{ width: `${drawerTotp.pct}%` }}
                         />
                       </div>
+                      {(drawerDetail.gmail_session?.totp_mismatch || acctOps.job?.totp_mismatch) && (
+                        <div className="mt-2 rounded-lg border border-amber-500/45 bg-amber-950/35 px-3 py-2 text-[11px] leading-relaxed text-amber-200">
+                          ⚠️ <strong>注意：上方 6 位码是基于本地旧密钥离线算出的，已被 Google 拒绝（Wrong code）</strong>。
+                          该账号在 Google 端已重新绑定过身份验证器（如在手机更换过 Authenticator），而新密钥未同步回本库。
+                          请在下方<strong>勾选「同时换绑 Google Authenticator 2FA 密钥」</strong>后点击执行，并按提示输入<strong>一次</strong>手机验证器当前 6 位码（或展开内嵌画面过一次验证），系统会自动重新绑定并修复此处实时验证码！
+                        </div>
+                      )}
 
                       {revealState.secrets?.totp_secret && (
                         <div className="mt-2 space-y-1.5 border-t border-slate-800 pt-2">
@@ -4909,31 +5067,109 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
                       </div>
                     </div>
                     {acctOps.job && (
-                      <div className="rounded-lg border border-slate-800 bg-[#080d18] p-3 space-y-2 text-[11px]">
+                      <div className="rounded-lg border border-slate-800 bg-[#080c14] p-3 space-y-2.5 text-[11px]">
                         <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="font-mono text-cyan-200">
-                            任务 `{acctOps.job.job_id}` · 状态: <b>{acctOps.job.status}</b>
+                          <span className="font-mono text-slate-300">
+                            任务 `{acctOps.job.job_id}` · 状态:{' '}
+                            <strong className={
+                              acctOps.job.status === 'succeeded'
+                                ? 'text-emerald-300'
+                                : acctOps.job.status === 'waiting_input'
+                                  ? 'text-amber-300'
+                                  : acctOps.job.status === 'running'
+                                    ? 'text-cyan-300'
+                                    : 'text-rose-300'
+                            }>
+                              {acctOps.job.status === 'waiting_input' ? '⏸ 等待输入验证码 (浏览器保持在线)' : acctOps.job.status}
+                            </strong>
                             {(acctOps.job.changed_fields || []).length > 0 ? ` · 已回读落盘: ${acctOps.job.changed_fields.join(', ')}` : ''}
                           </span>
-                          {(acctOps.job.needs_manual || acctOps.job.awaiting_verification) && (
-                            <ActionBtn
-                              variant="warning"
-                              onClick={() => openEmailInRemoteDesktop(drawer.email, {
-                                target: 'recovery',
-                                url: acctOps.job.manual_url || 'https://myaccount.google.com/signinoptions/password?hl=en',
-                              })}
-                            >
-                              <Monitor className="h-3 w-3" /> 打开远程桌面人工完成验证
-                            </ActionBtn>
-                          )}
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {acctOps.job.status === 'waiting_input' && (
+                              <>
+                                <ActionBtn
+                                  variant="primary"
+                                  onClick={() => setAcctOps((p) => ({ ...p, showInlineDesktop: !p.showInlineDesktop }))}
+                                >
+                                  <Monitor className="h-3 w-3" /> {acctOps.showInlineDesktop ? '收起内嵌网页画面' : '展开内嵌网页画面 (:98)'}
+                                </ActionBtn>
+                                <ActionBtn
+                                  variant="success"
+                                  loading={acctOps.sendingInput}
+                                  onClick={() => submitGmailAccountOpInput('continue')}
+                                >
+                                  我已在画面完成验证·继续
+                                </ActionBtn>
+                                <ActionBtn variant="danger" onClick={cancelGmailAccountOp}>
+                                  取消任务
+                                </ActionBtn>
+                              </>
+                            )}
+                            {acctOps.job.status !== 'waiting_input' && (acctOps.job.needs_manual || acctOps.job.awaiting_verification) && (
+                              <ActionBtn
+                                variant="warning"
+                                onClick={() => openEmailInRemoteDesktop(drawer.email, {
+                                  target: 'recovery',
+                                  url: acctOps.job.manual_url || 'https://myaccount.google.com/signinoptions/password?hl=en',
+                                })}
+                              >
+                                <Monitor className="h-3 w-3" /> 打开远程桌面人工完成验证
+                              </ActionBtn>
+                            )}
+                          </div>
                         </div>
+
+                        {acctOps.job.status === 'waiting_input' && (
+                          <div className="rounded-lg border border-amber-500/50 bg-amber-950/30 p-3 space-y-2">
+                            <div className="text-amber-200 leading-relaxed">
+                              {acctOps.job.waiting_prompt || '请输入当前 6 位验证码（或最新 Base32 密钥）以继续自动修改：'}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-2">
+                              <input
+                                type="text"
+                                autoFocus
+                                value={acctOps.liveCodeInput}
+                                onChange={(e) => setAcctOps((p) => ({ ...p, liveCodeInput: e.target.value }))}
+                                onKeyDown={(e) => {
+                                  if (e.key === 'Enter') {
+                                    e.preventDefault();
+                                    submitGmailAccountOpInput();
+                                  }
+                                }}
+                                placeholder={
+                                  acctOps.job.waiting_kind === 'recovery_email_code'
+                                    ? '输入新辅助邮箱收到的 6 位数字验证码'
+                                    : '输入手机 Authenticator 当前 6 位动态码，或粘贴新 Base32 密钥'
+                                }
+                                className="flex-1 min-w-[240px] rounded-lg border border-amber-400/60 bg-[#090d16] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                              />
+                              <ActionBtn
+                                variant="success"
+                                loading={acctOps.sendingInput}
+                                onClick={() => submitGmailAccountOpInput()}
+                              >
+                                提交验证码并自动继续实改
+                              </ActionBtn>
+                            </div>
+                            {acctOps.showInlineDesktop && (
+                              <div className="pt-2">
+                                <RemoteDesktopViewer
+                                  active={true}
+                                  target={acctOps.job.waiting_target || (acctOps.job.waiting_display === ':0' ? 'display0' : 'recovery')}
+                                  onClose={() => setAcctOps((p) => ({ ...p, showInlineDesktop: false }))}
+                                />
+                              </div>
+                            )}
+                          </div>
+                        )}
+
                         {acctOps.job.error && (
                           <div className="rounded border border-rose-500/35 bg-rose-500/10 px-2.5 py-1.5 text-rose-200">
                             {acctOps.job.error}
                           </div>
                         )}
                         {(acctOps.job.logs || []).length > 0 && (
-                          <pre className="max-h-32 overflow-auto rounded bg-[#050810] p-2 font-mono text-[10px] text-slate-300 whitespace-pre-wrap">
+                          <pre className="max-h-36 overflow-auto rounded bg-[#050810] p-2 font-mono text-[10px] text-slate-300 whitespace-pre-wrap">
                             {acctOps.job.logs.join('\n')}
                           </pre>
                         )}

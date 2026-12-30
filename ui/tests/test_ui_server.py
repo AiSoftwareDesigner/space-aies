@@ -2943,7 +2943,7 @@ class TestAiGroupChatUiBackend(AioHTTPTestCase):
     async def test_recovery_handoff_status_and_preempt_http_api(self):
         import asyncio as _asyncio
         import threading as _threading
-        pools.reset_recovery_handoff_coordinator()
+        pools.reset_recovery_handoff_coordinator(max_slots=1)
         hdr = {"Authorization": "Bearer test-ui-pass-123456"}
         order = []
         holder_entered = _threading.Event()
@@ -3918,7 +3918,7 @@ class TestReloginHandoffPhase(unittest.TestCase):
 
     def test_import_sealed_gmails_preempt_requeues_without_error(self):
         import threading as _threading
-        pools.reset_recovery_handoff_coordinator()
+        pools.reset_recovery_handoff_coordinator(max_slots=1)
         with tempfile.TemporaryDirectory() as td:
             root = Path(td)
             (root / "bots/deepseek-web/profiles").mkdir(parents=True, exist_ok=True)
@@ -4796,7 +4796,7 @@ class TestUniversalGmailPoolImport(unittest.TestCase):
     def test_x98_handoff_isolation_focus_and_hex_window_ids(self) -> None:
         import pools_helper as pools  # type: ignore
 
-        pools.reset_recovery_handoff_coordinator()
+        pools.reset_recovery_handoff_coordinator(max_slots=1)
         xd_calls: list[list[str]] = []
 
         def _fake_subproc(cmd, **_kw):

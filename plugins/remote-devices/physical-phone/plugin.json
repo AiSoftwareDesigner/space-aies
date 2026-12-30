@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "plugin_type": "remote_device",
+  "id": "physical-phone",
+  "name": "个人真机 (局域网 / Tailscale)",
+  "short_label": "个人真机",
+  "device_kind": "physical_phone",
+  "description": "自动发现局域网与 USB 安卓真机，支持 adb 无线配对、Tailscale 异地直连与 scrcpy 低延迟投屏",
+  "version": "1.3.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "extensible_protocol": "adb+scrcpy",
+  "permissions": [
+    "device.list",
+    "adb.pair",
+    "tailscale.discover",
+    "scrcpy.view"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  }
+}

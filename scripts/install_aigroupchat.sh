@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-echo "[installer] Checking AI Group Chat runtime dependencies in $ROOT_DIR ..."
+echo "[installer] Checking Space AIES runtime dependencies in $ROOT_DIR ..."
 
 PY="${PYTHON_BIN:-$(command -v python3 || true)}"
 if [ -z "$PY" ]; then

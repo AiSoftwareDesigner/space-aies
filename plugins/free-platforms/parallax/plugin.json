@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "id": "parallax",
+  "name": "Parallax",
+  "short_label": "Parallax",
+  "pool_label": "Parallax",
+  "short_desc": "⚠️ 极低额度+仅限网页：每日 30 次对话，易受人机验证阻断",
+  "route_badge": "极低额度 · 仅限网页",
+  "category": "daily_web_session",
+  "recommended": false,
+  "low_quota": true,
+  "low_quota_badge": "⚠️ 低额度 · 仅限网页",
+  "low_quota_warning": "⚠️ 提示：每日仅 30 次网页对话且依赖人机验证，无官方 API，不适合长时间连续开发任务。",
+  "gateway_api_supported": false,
+  "has_desktop_app": false,
+  "web_only": true,
+  "scheduling_mode": "web_session",
+  "scheduling_badge": "仅限网页对话 · 无 API / 无 App",
+  "app_support_note": "仅限网页对话：Parallax 无官方开发者 API，也无桌面客户端 App；不支持 API 模型调度，只能通过 :98 隔离浏览器打开网页或 Web 会话 DOM 转发（易受人机验证阻断）",
+  "web_only_warning": "提醒：Parallax 只能基于网页使用，无法通过官网 API Key 或厂商 App 调度模型。卸载后会从网关目录与账号池隐藏，已保存账号凭证会保留，随时可重装。",
+  "models_count": 7,
+  "gateway_prefix": "parallax_",
+  "tagline": "韩国/国际多模型聚合站：免费号每日刷新 30 次对话额度，白嫖 Claude Sonnet 5.5 + Gemini 4 Hydrogen",
+  "daily_quota": "每账号每日刷新 30 次免费多模型对话（无公开 Key，网关通过持久化隔离浏览器会话转发）",
+  "auth_mode": "web_session",
+  "auth_mode_label": "持久化 Web 会话 + cf_clearance（自动剥离 Google Cookie）",
+  "urls": {
+    "home_url": "https://parallax.kr/",
+    "login_url": "https://parallax.kr/signin",
+    "api_key_url": "",
+    "quota_url": "https://parallax.kr/signin",
+    "docs_url": "https://parallax.kr/"
+  },
+  "gmail_import": {
+    "supported": true,
+    "supports_sealed_gmail": true,
+    "supports_password_2fa": true,
+    "supports_manual_api_key": false,
+    "cookie_weaning": true,
+    "cookie_policy_note": "第三方站点：保存 parallax.kr 会话与 cf_clearance 后自动剥离 *.google.* Cookie",
+    "email_restriction": "支持全部 @gmail.com 账号（无 API Key，通过 Gmail 登录保存网页会话）",
+    "automation_level": "首次入池需在 :98 远程桌面点一下 Cloudflare Turnstile 真人验证框，点过即自动完成 Google 登录并固化会话"
+  },
+  "how_to_add_steps": [
+    "方式1：点击「导入已固化 Gmail」，当日志弹出 :98 远程桌面画面时点一下 Cloudflare 验证框，后续自动完成 Google 登录并保存。",
+    "方式2：点击「在 :98 隔离浏览器打开网页」直接在远程桌面内过一下验证并点 Google 登录。"
+  ],
+  "account_fields": [
+    "绑定 Gmail 邮箱（专属 Clash 代理端口）",
+    "持久化 Web 会话 + Cloudflare cf_clearance 通行凭证",
+    "第三方 Google Cookie 断奶标记"
+  ],
+  "free_models": [
+    "parallax_claude-sonnet-5.5",
+    "parallax_claude-haiku-5.5",
+    "parallax_gemini-4-hydrogen",
+    "parallax_gemini-3.8-flash",
+    "parallax_gpt-6-luna",
+    "parallax_deepseek-v4.1-flash",
+    "parallax_grok-4-fast"
+  ]
+}

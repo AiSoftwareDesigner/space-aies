@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "plugin_type": "remote_device",
+  "id": "virtual-phone",
+  "name": "虚拟手机 (Redroid 容器池)",
+  "short_label": "虚拟手机",
+  "device_kind": "virtual_phone",
+  "description": "托管极简恢复手机 (:15556) 与隔离社媒云手机矩阵，支持快照固化、一键切换与停机省内存",
+  "version": "1.4.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "extensible_protocol": "adb+scrcpy",
+  "permissions": [
+    "device.list",
+    "container.mobile",
+    "scrcpy.view",
+    "session.snapshot"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  }
+}

@@ -1293,7 +1293,7 @@ def _desktop_session_holds_profile(pdir: str, live_pid: int | None = None) -> tu
             env_parts = set(open(f"/proc/{live_pid}/environ", "rb").read().split(b"\x00"))
         except OSError:
             env_parts = set()
-        if b"DISPLAY=:98" in env_parts or b"DISPLAY=:0" in env_parts or (b"--remote-debugging-port=" in cmd_b and b"--headless" not in cmd_b):
+        if any(p.startswith(b"DISPLAY=:") and (p == b"DISPLAY=:98" or p == b"DISPLAY=:0" or (p[9:].isdigit() and 220 <= int(p[9:]) <= 239)) for p in env_parts) or (b"--remote-debugging-port=" in cmd_b and b"--headless" not in cmd_b):
             return True, f"interactive_pid={live_pid}"
     return False, ""
 

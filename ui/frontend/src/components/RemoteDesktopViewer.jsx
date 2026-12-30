@@ -16,6 +16,7 @@ const TARGET_OPTIONS = [
 const isEmulatorTarget = (t) => t === 'emulator' || String(t || '').startsWith('emulator:');
 const isPhoneTarget = (t) => String(t || '').startsWith('phone:');
 const isBotTarget = (t) => String(t || '').startsWith('bot:');
+const isVdeskTarget = (t) => String(t || '').startsWith('vdesk:');
 
 const QUALITY_PRESETS = {
   fast: { label: '极速流畅', scale: 0.75, quality: 55 },
@@ -29,6 +30,7 @@ export default function RemoteDesktopViewer({
   defaultPreset = 'fast',
   tall = false,
   hideTargetBar = false,
+  lockedTarget = false,
   fillHeight = false,
   onTargetChange,
   onClose,
@@ -57,7 +59,11 @@ export default function RemoteDesktopViewer({
   const [emulatorTargets, setEmulatorTargets] = useState([]);
   const [phoneTargets, setPhoneTargets] = useState([]);
   const [virtualDesktops, setVirtualDesktops] = useState([]);
+  const [vdeskTargets, setVdeskTargets] = useState([]);
+  const [vdeskOwner, setVdeskOwner] = useState(null);
   const [botDesktopMeta, setBotDesktopMeta] = useState(null);
+  const effectiveHideTargetBar = Boolean(hideTargetBar || lockedTarget);
+  const curIsVdesk = isVdeskTarget(curTarget);
   const [deskPickerOpen, setDeskPickerOpen] = useState(false);
   const [deskSearch, setDeskSearch] = useState('');
   const [deskHostFilter, setDeskHostFilter] = useState('all');
@@ -94,9 +100,19 @@ export default function RemoteDesktopViewer({
   const lastMoveSentRef = useRef(0);
   const frameTimesRef = useRef([]);
   const lastFpsUiTsRef = useRef(0);
+  const lastRenderedPerfTsRef = useRef(0);
+  const wsFrameSeqRef = useRef(0);
   const activeRef = useRef(active);
   const drawingRef = useRef(false);
   const pendingBlobRef = useRef(null);
+
+  const isLocalTbTarget = (tgt) => localTbFastLaneRef.current && String(tgt || '').startsWith('bot:thinkbook:');
+  const isWsHealthy = () => {
+    const ws = wsRef.current;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return false;
+    const aliveTs = lastWsAliveTsRef.current || 0;
+    return aliveTs > 0 && (Date.now() - aliveTs) <= 4800;
+  };
 
   useEffect(() => {
     activeRef.current = active;
@@ -113,6 +129,9 @@ export default function RemoteDesktopViewer({
         if (!cancelled && d && d.ok && d.host_id === 'thinkbook') {
           localTbFastLaneRef.current = true;
           setLocalTbFastLane(true);
+          if (String(curTargetRef.current || '').startsWith('bot:thinkbook:') && wsModeRef.current !== 'local_tb' && forceReconnectRef.current) {
+            forceReconnectRef.current();
+          }
         }
       })
       .catch(() => {})
@@ -153,22 +172,41 @@ export default function RemoteDesktopViewer({
     snapshotBusyRef.current = true;
     try {
       const p = QUALITY_PRESETS[presetKeyRef.current] || QUALITY_PRESETS.balanced;
-      const url = `/api/pools/remote-desktop/snapshot?target=${encodeURIComponent(tgt)}&quality=${p.quality}&scale=${p.scale}&_t=${Date.now()}`;
-      const resp = await fetch(url, { credentials: 'include', cache: 'no-store' });
+      const useDirectTb = isLocalTbTarget(tgt);
+      const url = useDirectTb
+        ? `http://127.0.0.1:8049/local/bot-desktop/snapshot?target=${encodeURIComponent(tgt)}&quality=${p.quality}&scale=${p.scale}&_t=${Date.now()}`
+        : `/api/pools/remote-desktop/snapshot?target=${encodeURIComponent(tgt)}&quality=${p.quality}&scale=${p.scale}&_t=${Date.now()}`;
+      const resp = await fetch(url, { credentials: useDirectTb ? 'omit' : 'include', cache: 'no-store' });
+      if (resp.status === 409 && tgt === curTargetRef.current) {
+        let errTxt = '虚拟桌面会话已结束或令牌不匹配，已拦截跨任务串台';
+        try {
+          const j = await resp.json();
+          if (j?.error) errTxt = String(j.error);
+        } catch {}
+        setErrorMsg(errTxt);
+        setHasFrame(false);
+        hasFrameRef.current = false;
+        return false;
+      }
       if (!resp.ok) return false;
+      const respTgt = resp.headers.get('X-Desktop-Target') || '';
+      if (respTgt && respTgt !== curTargetRef.current) {
+        return false;
+      }
+      const respDisp = resp.headers.get('X-Desktop-Display') || '';
       const w = Number(resp.headers.get('X-Desktop-Width') || 0);
       const h = Number(resp.headers.get('X-Desktop-Height') || 0);
       const dw = Number(resp.headers.get('X-Device-Width') || w || 0);
       const dh = Number(resp.headers.get('X-Device-Height') || h || 0);
       const sb = resp.headers.get('X-Stream-Backend') || '';
       if (sb && tgt === curTargetRef.current) setStreamBackend(sb);
-      if (w > 0 && h > 0) {
-        const nextMeta = { width: w, height: h, device_width: dw || w, device_height: dh || h };
+      if (w > 0 && h > 0 && tgt === curTargetRef.current) {
+        const nextMeta = { width: w, height: h, device_width: dw || w, device_height: dh || h, display: respDisp || '' };
         metaRef.current = nextMeta;
         setMeta(nextMeta);
       }
       const blob = await resp.blob();
-      if (blob && blob.size > 0 && tgt === curTargetRef.current) {
+      if (blob && blob.size > 0 && tgt === curTargetRef.current && (!respTgt || respTgt === curTargetRef.current)) {
         lastFrameTsRef.current = Date.now();
         await renderBlobToCanvas(blob);
         if (connStateRef.current !== 'connected') {
@@ -188,6 +226,17 @@ export default function RemoteDesktopViewer({
   useEffect(() => {
     if (target && target !== curTarget) {
       setCurTarget(target);
+      setVdeskOwner(null);
+      setHasFrame(false);
+      hasFrameRef.current = false;
+      pendingBlobRef.current = null;
+      const c = canvasRef.current;
+      if (c) {
+        try {
+          const ctx = c.getContext('2d');
+          if (ctx) ctx.clearRect(0, 0, c.width, c.height);
+        } catch {}
+      }
     }
   }, [target]);
 
@@ -198,18 +247,40 @@ export default function RemoteDesktopViewer({
   }
 
   function selectTarget(nextTarget) {
+    if (lockedTarget && nextTarget !== curTargetRef.current) {
+      return;
+    }
+    dragRef.current = null;
+    pendingBlobRef.current = null;
+    const prevTarget = curTargetRef.current;
     curTargetRef.current = nextTarget;
     setCurTarget(nextTarget);
+    setVdeskOwner(null);
     setErrorMsg('');
     setHasFrame(false);
     hasFrameRef.current = false;
+    setFps(0);
+    frameTimesRef.current = [];
     setSnapshotMode(false);
     setStreamBackend('');
     setInputFeedback('');
+    const c = canvasRef.current;
+    if (c) {
+      try {
+        const ctx = c.getContext('2d');
+        if (ctx) ctx.clearRect(0, 0, c.width, c.height);
+      } catch {}
+    }
     if (onTargetChange) onTargetChange(nextTarget);
+    const wantMode = isLocalTbTarget(nextTarget) ? 'local_tb' : 'gateway';
+    const crossVdesk = isVdeskTarget(prevTarget) || isVdeskTarget(nextTarget);
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'switch_target', target: nextTarget }));
+    if ((crossVdesk || wantMode !== wsModeRef.current) && forceReconnectRef.current) {
+      forceReconnectRef.current();
+    } else if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'switch_target', target: nextTarget }));
+      } catch {}
     }
     fetchSnapshotFrame(nextTarget);
   }
@@ -231,12 +302,45 @@ export default function RemoteDesktopViewer({
     if (refreshWindowsBusyRef.current) return;
     refreshWindowsBusyRef.current = true;
     try {
+      if (isLocalTbTarget(tgt)) {
+        const ctrl = new AbortController();
+        const timer = setTimeout(() => ctrl.abort(), 3500);
+        try {
+          const r = await fetch(`http://127.0.0.1:8049/local/bot-desktop/info?target=${encodeURIComponent(tgt)}`, {
+            signal: ctrl.signal,
+            cache: 'no-store',
+          });
+          if (r.ok) {
+            const d = await r.json();
+            if (tgt === curTargetRef.current) {
+              setBotDesktopMeta(d || null);
+              setWindowsList(Array.isArray(d?.windows) ? d.windows : []);
+              setActiveWin(d?.active_window && typeof d.active_window === 'object' ? d.active_window : { id: '', title: '' });
+              setImeEngine('');
+            }
+            return;
+          }
+        } catch {
+          // fall back to gateway info
+        } finally {
+          clearTimeout(timer);
+        }
+      }
       const res = await apiFetch(`/api/pools/remote-desktop/info?target=${encodeURIComponent(tgt)}`, { timeoutMs: 6000 });
       if (Array.isArray(res?.emulator_targets)) {
         setEmulatorTargets(res.emulator_targets);
       }
       if (Array.isArray(res?.phone_targets)) {
         setPhoneTargets(res.phone_targets);
+      }
+      if (Array.isArray(res?.vdesk_targets)) {
+        setVdeskTargets(res.vdesk_targets);
+      }
+      if (res?.vdesk_owner && tgt === curTargetRef.current) {
+        setVdeskOwner(res.vdesk_owner);
+      } else if (res?.lease_expired && tgt === curTargetRef.current) {
+        setErrorMsg(String(res.error || '虚拟桌面会话已结束或令牌不匹配'));
+        setVdeskOwner(null);
       }
       if (res?.phone_stream_backend && tgt === curTargetRef.current) {
         setStreamBackend(String(res.phone_stream_backend));
@@ -299,18 +403,20 @@ export default function RemoteDesktopViewer({
     return () => clearInterval(timer);
   }, [curTarget, active]);
 
-  async function renderBlobToCanvas(blob) {
+  async function renderBlobToCanvas(blob, ackOverWs = false) {
     const canvas = canvasRef.current;
     if (!canvas) return;
     if (drawingRef.current) {
-      pendingBlobRef.current = blob;
+      pendingBlobRef.current = { blob, ackOverWs };
       return;
     }
     drawingRef.current = true;
     try {
-      let current = blob;
-      while (current) {
+      let item = { blob, ackOverWs };
+      while (item && item.blob) {
         pendingBlobRef.current = null;
+        const current = item.blob;
+        const shouldAck = item.ackOverWs;
         if (typeof window.createImageBitmap === 'function') {
           const bmp = await window.createImageBitmap(current);
           if (canvas.width !== bmp.width || canvas.height !== bmp.height) {
@@ -346,20 +452,23 @@ export default function RemoteDesktopViewer({
           setHasFrame(true);
         }
         const now = performance.now();
+        lastRenderedPerfTsRef.current = now;
         const times = frameTimesRef.current;
         times.push(now);
         while (times.length > 0 && now - times[0] > 1000) times.shift();
-        if (now - lastFpsUiTsRef.current >= 420) {
+        if (now - lastFpsUiTsRef.current >= 360) {
           lastFpsUiTsRef.current = now;
           setFps(times.length);
         }
-        const wsOpen = wsRef.current;
-        if (wsOpen && wsOpen.readyState === WebSocket.OPEN) {
-          try {
-            wsOpen.send(JSON.stringify({ type: 'frame_ack' }));
-          } catch {}
+        if (shouldAck) {
+          const wsOpen = wsRef.current;
+          if (wsOpen && wsOpen.readyState === WebSocket.OPEN) {
+            try {
+              wsOpen.send(JSON.stringify({ type: 'frame_ack', seq: wsFrameSeqRef.current }));
+            } catch {}
+          }
         }
-        current = pendingBlobRef.current;
+        item = pendingBlobRef.current;
       }
     } finally {
       drawingRef.current = false;
@@ -404,10 +513,15 @@ export default function RemoteDesktopViewer({
         } catch {}
       }
       setConnState('connecting');
+      wsFrameSeqRef.current = 0;
       const p = QUALITY_PRESETS[presetKeyRef.current] || QUALITY_PRESETS.balanced;
       const tgt = curTargetRef.current || 'recovery';
+      const useDirectTb = isLocalTbTarget(tgt);
+      wsModeRef.current = useDirectTb ? 'local_tb' : 'gateway';
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
-      const wsUrl = `${proto}//${window.location.host}/api/pools/remote-desktop/ws?target=${encodeURIComponent(tgt)}&quality=${p.quality}&scale=${p.scale}`;
+      const wsUrl = useDirectTb
+        ? `ws://127.0.0.1:8049/local/bot-desktop/ws?target=${encodeURIComponent(tgt)}&quality=${p.quality}&scale=${p.scale}`
+        : `${proto}//${window.location.host}/api/pools/remote-desktop/ws?target=${encodeURIComponent(tgt)}&quality=${p.quality}&scale=${p.scale}`;
       const ws = new WebSocket(wsUrl);
       ws.binaryType = 'blob';
       wsRef.current = ws;
@@ -415,9 +529,13 @@ export default function RemoteDesktopViewer({
       handshakeTimer = setTimeout(() => {
         if (closedByUser || wsRef.current !== ws) return;
         if (ws.readyState === WebSocket.CONNECTING) {
+          if (useDirectTb) {
+            localTbFastLaneRef.current = false;
+            setLocalTbFastLane(false);
+          }
           try { ws.close(); } catch {}
         }
-      }, 8000);
+      }, 6500);
 
       ws.onopen = () => {
         if (closedByUser || wsRef.current !== ws) return;
@@ -438,8 +556,13 @@ export default function RemoteDesktopViewer({
           try {
             const msg = JSON.parse(ev.data);
             if (msg.type === 'keepalive') {
+              if (typeof msg.seq === 'number') wsFrameSeqRef.current = msg.seq;
               return;
             } else if (msg.type === 'meta') {
+              if (msg.target && msg.target !== curTargetRef.current) {
+                return;
+              }
+              if (typeof msg.seq === 'number') wsFrameSeqRef.current = msg.seq;
               const nextMeta = {
                 width: msg.width || 1440,
                 height: msg.height || 900,
@@ -449,6 +572,7 @@ export default function RemoteDesktopViewer({
               };
               metaRef.current = nextMeta;
               setMeta(nextMeta);
+              if (msg.vdesk_owner) setVdeskOwner(msg.vdesk_owner);
               if (msg.stream_backend) setStreamBackend(String(msg.stream_backend));
               setErrorMsg('');
             } else if (msg.type === 'input_ack') {
@@ -465,9 +589,10 @@ export default function RemoteDesktopViewer({
           }
           return;
         }
+        wsFrameSeqRef.current += 1;
         lastFrameTsRef.current = Date.now();
         setSnapshotMode(false);
-        renderBlobToCanvas(ev.data);
+        renderBlobToCanvas(ev.data, true);
       };
 
       ws.onerror = () => {
@@ -491,14 +616,29 @@ export default function RemoteDesktopViewer({
       if (!closedByUser) connect();
     };
 
-    // Fast-start first frame over HTTP snapshot while WebSocket connects, plus seamless fallback loop
+    // Fast-start first frame over HTTP snapshot while WebSocket connects, plus zombie-WS watchdog & FPS decay
     fetchSnapshotFrame(curTargetRef.current);
     const fallbackTimer = setInterval(() => {
-      if (closedByUser || pausedRef.current) return;
+      if (closedByUser) return;
+      if (lastRenderedPerfTsRef.current > 0 && (performance.now() - lastRenderedPerfTsRef.current) > 1250) {
+        frameTimesRef.current = [];
+        setFps((prev) => (prev !== 0 ? 0 : prev));
+      }
+      if (pausedRef.current) return;
       if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
-      const wsOpen = wsRef.current && wsRef.current.readyState === WebSocket.OPEN;
-      const wsSilentMs = Date.now() - (lastWsAliveTsRef.current || lastFrameTsRef.current);
-      if (!wsOpen || !hasFrameRef.current || wsSilentMs > 5500) {
+      const ws = wsRef.current;
+      const wsOpen = ws && ws.readyState === WebSocket.OPEN;
+      const lastAlive = lastWsAliveTsRef.current || lastFrameTsRef.current || 0;
+      const wsSilentMs = lastAlive > 0 ? (Date.now() - lastAlive) : 0;
+      if (wsOpen && wsSilentMs > 5200) {
+        // Half-open zombie WebSocket detected (backend sends keepalive every 2.0s): force clean reconnect
+        setConnState('reconnecting');
+        setSnapshotMode(true);
+        fetchSnapshotFrame(curTargetRef.current);
+        connect();
+        return;
+      }
+      if (!wsOpen || !hasFrameRef.current) {
         fetchSnapshotFrame(curTargetRef.current);
       }
     }, 900);
@@ -524,31 +664,61 @@ export default function RemoteDesktopViewer({
 
   useEffect(() => {
     if (!active) return;
+    const wantMode = isLocalTbTarget(curTarget) ? 'local_tb' : 'gateway';
     const ws = wsRef.current;
+    if ((isVdeskTarget(curTarget) || wantMode !== wsModeRef.current) && forceReconnectRef.current) {
+      forceReconnectRef.current();
+      return;
+    }
     if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify({ type: 'switch_target', target: curTarget }));
+      try {
+        ws.send(JSON.stringify({ type: 'switch_target', target: curTarget }));
+      } catch {}
     }
   }, [curTarget, active]);
 
   function sendEvent(payload) {
+    const tgt = curTargetRef.current;
     const m = metaRef.current;
     const full = {
       ...payload,
+      target: tgt,
       stream_width: m.width,
       stream_height: m.height,
       device_width: m.device_width,
       device_height: m.device_height,
     };
     const ws = wsRef.current;
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      ws.send(JSON.stringify(full));
+    if (isWsHealthy() && ws && ws.bufferedAmount < 262144) {
+      try {
+        ws.send(JSON.stringify(full));
+        return;
+      } catch {
+        // fall through to HTTP input fallback
+      }
+    }
+    if (ws && ws.readyState === WebSocket.OPEN && (Date.now() - (lastWsAliveTsRef.current || 0)) > 4800) {
+      if (forceReconnectRef.current) forceReconnectRef.current();
+    }
+    if (payload?.type === 'mousemove' || payload?.type === 'refresh') {
+      return;
+    }
+    if (isLocalTbTarget(tgt)) {
+      fetch('http://127.0.0.1:8049/local/bot-desktop/input', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ target: tgt, event: full }),
+      })
+        .then(() => { setTimeout(() => fetchSnapshotFrame(tgt), 90); })
+        .catch(() => {});
       return;
     }
     apiFetch('/api/pools/remote-desktop/input', {
       method: 'POST',
-      body: JSON.stringify({ target: curTarget, event: full }),
+      body: JSON.stringify({ target: tgt, event: full }),
     }).then((res) => {
       if (res?.ok && res?.ime_engine) setImeEngine(res.ime_engine);
+      setTimeout(() => fetchSnapshotFrame(tgt), 110);
     }).catch(() => {});
   }
 
@@ -558,11 +728,11 @@ export default function RemoteDesktopViewer({
     if (!el) return null;
     const rect = el.getBoundingClientRect();
     if (!rect.width || !rect.height) return null;
-    const bw = Math.max(1, Number(m.width) || el.width || 1440);
-    const bh = Math.max(1, Number(m.height) || el.height || 900);
-    const scale = Math.min(rect.width / bw, rect.height / bh);
-    const renderW = Math.max(1, bw * scale);
-    const renderH = Math.max(1, bh * scale);
+    const bmpW = Math.max(1, el.width || Number(m.width) || 1440);
+    const bmpH = Math.max(1, el.height || Number(m.height) || 900);
+    const scale = Math.min(rect.width / bmpW, rect.height / bmpH);
+    const renderW = Math.max(1, bmpW * scale);
+    const renderH = Math.max(1, bmpH * scale);
     const offsetX = (rect.width - renderW) / 2;
     const offsetY = (rect.height - renderH) / 2;
     return {
@@ -570,20 +740,19 @@ export default function RemoteDesktopViewer({
       top: rect.top + offsetY,
       width: renderW,
       height: renderH,
-      bw,
-      bh,
+      targetW: Math.max(1, Number(m.width) || bmpW),
+      targetH: Math.max(1, Number(m.height) || bmpH),
     };
   }
 
   function mapCoords(clientX, clientY) {
     const metrics = getRenderedCanvasMetrics();
-    const m = metaRef.current;
     if (!metrics) return { x: 0, y: 0, inside: false };
     const relX = clientX - metrics.left;
     const relY = clientY - metrics.top;
     const inside = relX >= 0 && relX <= metrics.width && relY >= 0 && relY <= metrics.height;
-    const x = Math.max(0, Math.min(Math.round((relX / metrics.width) * m.width), m.width - 1));
-    const y = Math.max(0, Math.min(Math.round((relY / metrics.height) * m.height), m.height - 1));
+    const x = Math.max(0, Math.min(Math.round((relX / metrics.width) * metrics.targetW), metrics.targetW - 1));
+    const y = Math.max(0, Math.min(Math.round((relY / metrics.height) * metrics.targetH), metrics.targetH - 1));
     return { x, y, inside };
   }
 
@@ -610,6 +779,7 @@ export default function RemoteDesktopViewer({
   }
 
   function handleMouseDown(e) {
+    if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
     const pt = mapCoords(e.clientX, e.clientY);
     updateImeSpot(e.clientX, e.clientY);
     focusImeSink();
@@ -617,9 +787,10 @@ export default function RemoteDesktopViewer({
       dragRef.current = null;
       return;
     }
-    dragRef.current = { x: pt.x, y: pt.y, button: e.button, ts: Date.now(), moved: false };
     const useLivePointer = !curIsMobile || (curIsPhone && streamBackend === 'scrcpy');
-    if (useLivePointer && e.button === 0) {
+    const downSent = Boolean(useLivePointer && e.button === 0);
+    dragRef.current = { x: pt.x, y: pt.y, button: e.button, ts: performance.now(), moved: false, downSent };
+    if (downSent) {
       sendEvent({ type: 'mousedown', x: pt.x, y: pt.y, button: 1 });
     }
   }
@@ -628,15 +799,23 @@ export default function RemoteDesktopViewer({
     if (curIsEmulator) return;
     if (curIsPhone && (streamBackend !== 'scrcpy' || !dragRef.current)) return;
     const now = performance.now();
-    const dragging = Boolean(dragRef.current);
+    const activeDrag = dragRef.current;
+    const dragging = Boolean(activeDrag);
     const minGap = dragging ? 28 : 55;
     if (now - lastMoveSentRef.current < minGap) return;
-    lastMoveSentRef.current = now;
     const pt = mapCoords(e.clientX, e.clientY);
     if (!pt.inside && !dragging) return;
-    if (dragRef.current && Math.hypot(pt.x - dragRef.current.x, pt.y - dragRef.current.y) > 4) {
-      dragRef.current.moved = true;
+    if (activeDrag) {
+      const dist = Math.hypot(pt.x - activeDrag.x, pt.y - activeDrag.y);
+      if (dist <= 6 && (now - activeDrag.ts) < 350) {
+        // Suppress micro-tremor during click so remote apps don't treat tap as text-selection drag
+        return;
+      }
+      if (dist > 6) {
+        activeDrag.moved = true;
+      }
     }
+    lastMoveSentRef.current = now;
     sendEvent({ type: 'mousemove', x: pt.x, y: pt.y });
   }
 
@@ -656,21 +835,45 @@ export default function RemoteDesktopViewer({
         return;
       }
     }
+    const relX = (start && !start.moved) ? start.x : end.x;
+    const relY = (start && !start.moved) ? start.y : end.y;
     if (e.button === 2) {
       if (curIsPhone) {
         sendEvent({ type: 'key', key: 'Back' });
       } else {
-        sendEvent({ type: 'rightclick', x: end.x, y: end.y });
+        sendEvent({ type: 'rightclick', x: relX, y: relY });
       }
     } else if (useLivePointer && e.button === 0) {
-      sendEvent({ type: 'mouseup', x: end.x, y: end.y, button: 1 });
+      if (start?.downSent) {
+        sendEvent({ type: 'mouseup', x: relX, y: relY, button: 1 });
+      } else {
+        sendEvent({ type: 'click', x: relX, y: relY, button: 1 });
+      }
       if (!curIsPhone) {
-        setTimeout(() => refreshWindows(curTargetRef.current), 180);
+        setTimeout(() => refreshWindows(curTargetRef.current), 200);
       }
     } else {
-      sendEvent({ type: 'click', x: end.x, y: end.y, button: e.button === 1 ? 2 : 1 });
+      sendEvent({ type: 'click', x: relX, y: relY, button: e.button === 1 ? 2 : 1 });
     }
   }
+
+  useEffect(() => {
+    if (!active) return undefined;
+    const onGlobalMouseUp = (ev) => {
+      const start = dragRef.current;
+      if (!start) return;
+      if (canvasRef.current && (ev.target === canvasRef.current || canvasRef.current.contains(ev.target))) {
+        return;
+      }
+      dragRef.current = null;
+      if (start.downSent) {
+        const end = mapCoords(ev.clientX, ev.clientY);
+        sendEvent({ type: 'mouseup', x: start.moved ? end.x : start.x, y: start.moved ? end.y : start.y, button: 1 });
+      }
+    };
+    window.addEventListener('mouseup', onGlobalMouseUp);
+    return () => window.removeEventListener('mouseup', onGlobalMouseUp);
+  }, [active]);
 
   function handleDoubleClick(e) {
     if (curIsMobile) return;
@@ -839,10 +1042,19 @@ export default function RemoteDesktopViewer({
     >
       {/* Header & Target Switcher */}
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
-        {hideTargetBar ? (
+        {effectiveHideTargetBar ? (
           <div className="flex min-w-0 flex-wrap items-center gap-1.5 text-[11px] font-medium text-cyan-200">
             <Monitor className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
-            <span className="truncate">{humanBotTargetLabel}</span>
+            {curIsVdesk ? (
+              <span className="inline-flex items-center gap-1 rounded border border-emerald-500/50 bg-emerald-500/15 px-2 py-0.5 text-[10px] font-semibold text-emerald-200" title={`锁定独立虚拟桌面租约 ${curTarget}（防串台保护）`}>
+                🔒 独立虚拟桌面 {vdeskOwner?.display || meta?.display || `:${String(curTarget).split(':')[1] || ''}`}
+                {(vdeskOwner?.pool || vdeskOwner?.account || vdeskOwner?.email)
+                  ? ` · ${[vdeskOwner?.pool, vdeskOwner?.account || vdeskOwner?.email].filter(Boolean).join(' / ')}`
+                  : ''}
+              </span>
+            ) : (
+              <span className="truncate">{humanBotTargetLabel}</span>
+            )}
             {activeWin?.title && !focusIsDesktopShell && (
               <span className="hidden max-w-[240px] truncate rounded bg-slate-900 px-1.5 py-0.2 font-normal text-[10px] text-slate-300 sm:inline">
                 窗口: {activeWin.title}
@@ -872,6 +1084,23 @@ export default function RemoteDesktopViewer({
               >
                 <Icon className="h-3.5 w-3.5" />
                 {opt.label}
+              </button>
+            );
+          })}
+          {vdeskTargets.map((vt) => {
+            const active = curTarget === vt.target;
+            const ownerLbl = [vt.pool, vt.account || vt.email].filter(Boolean).join('/');
+            return (
+              <button
+                key={vt.target}
+                type="button"
+                onClick={() => selectTarget(vt.target)}
+                title={`独立并发虚拟桌面 ${vt.display} · ${vt.job_kind_label || ''} · ${vt.email || vt.account || ''} (${vt.target})`}
+                className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${active ? 'border-emerald-400/75 bg-emerald-500/20 text-emerald-100' : 'border-emerald-500/35 bg-emerald-950/25 text-emerald-200 hover:border-emerald-400/60'}`}
+              >
+                <Monitor className="h-3.5 w-3.5 text-emerald-300" />
+                <span>{vt.display}</span>
+                {ownerLbl && <span className="max-w-[140px] truncate opacity-90">{ownerLbl}</span>}
               </button>
             );
           })}
@@ -1115,7 +1344,7 @@ export default function RemoteDesktopViewer({
             }`}
           >
             {connState === 'connected'
-              ? `实时${curIsPhone && streamBackend ? `(${streamBackend})` : ''} · ${meta.width}×${meta.height}${fps > 0 ? ` · ${fps}fps` : ''}`
+              ? `${localTbFastLane && String(curTarget || '').startsWith('bot:thinkbook:') ? '⚡直连' : '实时'}${curIsPhone && streamBackend ? `(${streamBackend})` : ''} · ${meta.width}×${meta.height} · ${fps > 0 ? `${fps}fps` : (hasFrame ? '画面静止' : '加载中')}`
               : snapshotMode
               ? `快照保底 · ${meta.width}×${meta.height} (WS重连中)`
               : connState === 'reconnecting'
@@ -1229,7 +1458,7 @@ export default function RemoteDesktopViewer({
         onContextMenu={(e) => e.preventDefault()}
         className={`relative mt-2 flex items-center justify-center overflow-hidden rounded-lg border bg-black outline-none select-none ${
           focused ? 'border-cyan-400 ring-1 ring-cyan-400/50' : 'border-slate-800'
-        } ${(expanded || fillHeight) ? 'flex-1 min-h-[340px]' : (tall ? 'min-h-[520px] max-h-[760px]' : 'max-h-[620px]')}`}
+        } ${(expanded || fillHeight) ? 'flex-1 min-h-[340px]' : (tall ? 'h-[68vh] min-h-[500px] max-h-[760px]' : 'h-[56vh] min-h-[360px] max-h-[620px]')}`}
       >
         {/* Editable textarea with tiny non-zero opacity so Linux fcitx5/ibus & Windows/macOS IME bind cleanly */}
         <textarea
@@ -1270,6 +1499,16 @@ export default function RemoteDesktopViewer({
         {!hasFrame && (
           <div className="py-16 text-center text-xs text-slate-400">
             正在连接画面 ({humanBotTargetLabel})...
+          </div>
+        )}
+        {hasFrame && curTarget === 'recovery' && windowsList.length === 0 && !errorMsg && (
+          <div className="pointer-events-none absolute inset-x-0 top-6 flex justify-center px-4">
+            <div className="max-w-md rounded-xl border border-cyan-500/35 bg-slate-950/90 px-4 py-2.5 text-center text-[11px] text-slate-300 shadow-xl">
+              <div className="font-semibold text-cyan-200">当前桌面 ({meta?.display || (curIsVdesk ? `:${String(curTarget).split(':')[1] || ''}` : ':98')}) 暂无打开的浏览器窗口</div>
+              <div className="mt-1 text-[10.5px] text-slate-400">
+                实时链路已就绪（纯黑为虚拟屏幕空闲背景）。请在上方选择账号打开桌面浏览器，或点击其他运行中的虚拟桌面切换画面。
+              </div>
+            </div>
           </div>
         )}
 

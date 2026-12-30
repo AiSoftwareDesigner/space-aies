@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "workbuddy",
+  "name": "WorkBuddy AI",
+  "short_label": "WorkBuddy",
+  "category": "cli",
+  "category_label": "桌面与 CLI",
+  "description": "桌面客户端多号管理 + :8046 OpenAI 兼容反代网关供给与每日积分自动签到",
+  "version": "3.1.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "oauth.delegate",
+    "quota.probe",
+    "client.switch",
+    "gateway.route"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": true,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "workbuddy"
+}

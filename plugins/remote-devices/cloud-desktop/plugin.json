@@ -1,0 +1,28 @@
+{
+  "schema_version": 2,
+  "plugin_type": "remote_device",
+  "id": "cloud-desktop",
+  "name": "云主机与虚拟桌面",
+  "short_label": "云主机/桌面",
+  "device_kind": "cloud_desktop",
+  "description": "统一管理账号恢复桌面 (:98)、物理桌面 (:0)、双机 Bot 虚拟桌面导航与自动登录断点接管",
+  "version": "2.0.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "extensible_protocol": "x11+vnc",
+  "permissions": [
+    "device.list",
+    "desktop.stream",
+    "login.takeover",
+    "session.manage"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  }
+}

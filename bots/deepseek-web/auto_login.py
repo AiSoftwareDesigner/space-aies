@@ -799,7 +799,7 @@ def auto_login(
                     except Exception:
                         pass
                 disp_d = str(env.get("DISPLAY") or ":0").strip() or ":0"
-                tgt_d = "recovery" if disp_d == ":98" else "display0"
+                tgt_d = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp_d == ":98" else "display0"))
                 last_rs = ""
 
                 eff_wait_ds = (7200 if int(timeout_sec or 0) <= 0 else max(180, int(timeout_sec)))

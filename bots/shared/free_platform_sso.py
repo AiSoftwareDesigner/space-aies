@@ -1915,7 +1915,7 @@ def login_platform_with_sealed_gmail(
 
                 # Manual handoff loop on :98 if Cloudflare Turnstile or custom platform onboarding step remains
                 if wait_manual and not final_state.get("logged_in"):
-                    tgt = "recovery" if disp_str == ":98" else "display0"
+                    tgt = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp_str == ":98" else "display0"))
                     wait_budget = gwsso.effective_manual_wait_sec(timeout_sec, default_min=240)
                     dl = time.time() + wait_budget
                     reason = (

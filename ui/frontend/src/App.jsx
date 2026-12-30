@@ -1,9 +1,10 @@
 import React, { Suspense, lazy, useCallback, useEffect, useRef, useState } from 'react';
 import {
-  Activity, BookOpen, Bot, ChevronLeft, ChevronRight, Clapperboard, Database, GitBranch, Globe, GripVertical,
-  KeyRound, LayoutDashboard, LogOut, MessageSquare, Monitor, Network, PanelLeftClose, PanelLeftOpen, Plug, RefreshCw, Server, Users, Waypoints,
+  Activity, BookOpen, Bot, ChevronDown, ChevronLeft, ChevronRight, Clapperboard, Database, GitBranch, Globe, GripVertical,
+  KeyRound, LayoutDashboard, Lock, LogOut, MessageSquare, Monitor, Network, PanelLeftClose, PanelLeftOpen, Plug, Plus, RefreshCw, Server, Smartphone, Users, Waypoints, Wifi,
 } from 'lucide-react';
 import { apiFetch, fmtUptime } from './api';
+import { PlatformLogo } from './components/FreePlatformPluginsPane';
 
 const AgentChatTab = lazy(() => import('./components/AgentChatTab'));
 const CreativeStudioTab = lazy(() => import('./components/CreativeStudioTab'));
@@ -112,7 +113,7 @@ function normalizeSavedTab(raw) {
   if (!raw || raw === 'overview' || raw === 'services') return 'pools';
   if (raw === 'video-bases') return 'creative-studio';
   if (raw === 'free-plugins') {
-    try { localStorage.setItem('agui.selected_pool.v1', 'free-plugins'); } catch {}
+    try { localStorage.setItem('agui.selected_pool.v1', 'plugin-store'); } catch {}
     return 'pools';
   }
   return NAV_ITEMS.some((x) => x.id === raw) ? raw : 'pools';
@@ -132,8 +133,32 @@ export default function App() {
     (() => { try { return normalizeSavedTab(localStorage.getItem('agui.active_tab.v1')); } catch { return 'pools'; } })(),
   ]));
   const [selectedPool, setSelectedPool] = useState(() => {
-    try { return localStorage.getItem('agui.selected_pool.v1') || 'antigravity'; } catch { return 'antigravity'; }
+    try {
+      const saved = localStorage.getItem('agui.selected_pool.v1');
+      if (!saved) return 'home';
+      if (saved === 'free-plugins') return 'plugin-store';
+      return saved;
+    } catch { return 'home'; }
   });
+  const [poolsTreeOpen, setPoolsTreeOpen] = useState(() => {
+    try { return localStorage.getItem('agui.pools_tree_open.v1') !== '0'; } catch { return true; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('agui.pools_tree_open.v1', poolsTreeOpen ? '1' : '0'); } catch {}
+  }, [poolsTreeOpen]);
+
+  const [selectedRemotePlugin, setSelectedRemotePlugin] = useState(() => {
+    try { return localStorage.getItem('agui.selected_remote_plugin.v1') || 'home'; } catch { return 'home'; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('agui.selected_remote_plugin.v1', selectedRemotePlugin); } catch {}
+  }, [selectedRemotePlugin]);
+  const [remoteTreeOpen, setRemoteTreeOpen] = useState(() => {
+    try { return localStorage.getItem('agui.remote_tree_open.v1') !== '0'; } catch { return true; }
+  });
+  useEffect(() => {
+    try { localStorage.setItem('agui.remote_tree_open.v1', remoteTreeOpen ? '1' : '0'); } catch {}
+  }, [remoteTreeOpen]);
   const [studioHandoffDraft, setStudioHandoffDraft] = useState(null);
   const [desktopIntent, setDesktopIntent] = useState(null);
   const [poolRefreshTick, setPoolRefreshTick] = useState(0);
@@ -351,8 +376,8 @@ export default function App() {
               <Bot className="h-5 w-5" />
             </div>
             <div>
-              <h1 className="text-base font-semibold">AI Group Chat 控制台</h1>
-              <p className="text-xs text-slate-400">Leishen 全功能管理 & 账号池监控台</p>
+              <h1 className="text-base font-semibold">Space AIES 控制台</h1>
+              <p className="text-xs text-slate-400">全功能管理 & 账号池监控台</p>
             </div>
           </div>
           <label className="mt-5 block text-xs text-slate-400">
@@ -406,15 +431,15 @@ export default function App() {
         >
           <div className="flex min-w-0 items-center gap-2.5">
             <div
-              title={navCollapsed ? 'AI Group Chat · Leishen 控制台' : undefined}
+              title={navCollapsed ? 'Space AIES 控制台' : undefined}
               className="shrink-0 rounded-lg border border-cyan-500/30 bg-cyan-500/15 p-1.5 text-cyan-300"
             >
               <Bot className="h-4 w-4" />
             </div>
             {!navCollapsed && (
               <div className="min-w-0">
-                <div className="truncate text-sm font-semibold text-slate-100">AI Group Chat</div>
-                <div className="truncate text-[11px] text-slate-400">Leishen 控制台</div>
+                <div className="truncate text-sm font-semibold text-slate-100">Space AIES</div>
+                <div className="truncate text-[11px] text-slate-400">主控台</div>
               </div>
             )}
           </div>
@@ -438,43 +463,229 @@ export default function App() {
               ) : grpIdx > 0 ? (
                 <div className="mx-1.5 border-t border-slate-800/80" />
               ) : null}
-              {grp.items.map(({ id, label, icon: Icon, badge }) => (
-                <button
-                  key={id}
-                  type="button"
-                  onClick={() => setTab(id)}
-                  title={navCollapsed ? (badge ? `${label} (${badge})` : label) : undefined}
-                  aria-label={label}
-                  className={`relative flex w-full items-center rounded-lg text-xs font-medium transition ${
-                    navCollapsed ? 'justify-center px-0 py-2' : 'justify-between gap-2 px-3 py-2'
-                  } ${
-                    tab === id
-                      ? 'border border-cyan-500/35 bg-cyan-500/15 text-cyan-200'
-                      : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
-                  }`}
-                >
-                  {navCollapsed ? (
-                    <>
-                      <Icon className="h-4 w-4 shrink-0" />
-                      {badge && (
-                        <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-cyan-400" />
+              {grp.items.map(({ id, label, icon: Icon, badge }) => {
+                const isPoolsItem = id === 'pools';
+                const installedPools = overview?.pools || [];
+                const gk = overview?.email_steward?.gmail_keepalive || {};
+                const shortName = (p) => String(p?.label || p?.pool || '').replace(/\s*\(\+\s*:\d+\)/g, '').replace(/\s*\(agy\)/g, '').trim();
+
+                if (isPoolsItem && !navCollapsed) {
+                  const isPoolsHome = tab === 'pools' && (selectedPool === 'home' || !selectedPool);
+                  return (
+                    <div key={id} className={`rounded-xl border transition ${tab === 'pools' ? 'border-slate-800/90 bg-[#0f1627]/70 p-1' : 'border-transparent'}`}>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => { setTab('pools'); setSelectedPool('home'); }}
+                          className={`flex flex-1 min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                            isPoolsHome
+                              ? 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-100'
+                              : tab === 'pools'
+                              ? 'border border-transparent text-slate-200 hover:bg-slate-800/60'
+                              : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Icon className="h-4 w-4 shrink-0" />
+                            <span className="truncate">{label}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setPoolsTreeOpen((v) => !v); }}
+                          title={poolsTreeOpen ? '收起已安装平台插件' : '展开已安装平台插件'}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-transparent px-1.5 py-1.5 text-[10px] font-mono text-slate-400 hover:border-slate-700 hover:bg-slate-800/70 hover:text-slate-200"
+                        >
+                          <span>{installedPools.length}</span>
+                          {poolsTreeOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                        </button>
+                      </div>
+
+                      {poolsTreeOpen && (
+                        <div className="ml-3 mt-1 space-y-0.5 border-l border-slate-800/90 pl-2 pb-1">
+                          <button
+                            type="button"
+                            onClick={() => { setTab('pools'); setSelectedPool('by-email'); }}
+                            className={`flex w-full items-center justify-between gap-2 rounded-lg px-2 py-1.5 text-[11.5px] transition ${
+                              tab === 'pools' && selectedPool === 'by-email'
+                                ? 'bg-emerald-500/15 text-emerald-200 font-medium'
+                                : 'text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <Lock className="h-3 w-3 shrink-0 text-emerald-400" />
+                              <span className="truncate">邮箱固化底座</span>
+                            </span>
+                            {Number(gk.total || 0) > 0 && (
+                              <span className="shrink-0 font-mono text-[10px] tabular-nums text-emerald-400">
+                                {gk.sealed ?? 0}/{gk.total}
+                              </span>
+                            )}
+                          </button>
+
+                          {installedPools.map((p) => {
+                            const ok = Number(p?.summary?.ok || 0);
+                            const tot = Number(p?.summary?.total || 0);
+                            const activeItem = tab === 'pools' && selectedPool === p.pool;
+                            return (
+                              <button
+                                key={p.pool}
+                                type="button"
+                                onClick={() => { setTab('pools'); setSelectedPool(p.pool); }}
+                                className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] transition ${
+                                  activeItem
+                                    ? 'border border-cyan-500/35 bg-cyan-500/15 text-cyan-100 font-medium'
+                                    : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${ok > 0 ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+                                  <PlatformLogo id={p.pool} size="xs" />
+                                  <span className="truncate">{shortName(p)}</span>
+                                </span>
+                                <span className={`shrink-0 font-mono text-[10px] tabular-nums ${ok > 0 ? 'text-slate-300' : 'text-slate-600'}`}>
+                                  {ok}/{tot}
+                                </span>
+                              </button>
+                            );
+                          })}
+
+                          <button
+                            type="button"
+                            onClick={() => { setTab('pools'); setSelectedPool('plugin-store'); }}
+                            className={`mt-1 flex w-full items-center justify-center gap-1 rounded-lg border border-dashed px-2 py-1.5 text-[11px] font-medium transition ${
+                              tab === 'pools' && (selectedPool === 'plugin-store' || selectedPool === 'free-plugins')
+                                ? 'border-cyan-400/70 bg-cyan-500/15 text-cyan-100'
+                                : 'border-slate-700/80 text-cyan-300/90 hover:border-cyan-500/50 hover:bg-cyan-500/10'
+                            }`}
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>插件生态市场</span>
+                          </button>
+                        </div>
                       )}
-                    </>
-                  ) : (
-                    <>
-                      <span className="flex min-w-0 items-center gap-2.5">
+                    </div>
+                  );
+                }
+
+                const isRemoteItem = id === 'remote-desktop';
+                if (isRemoteItem && !navCollapsed) {
+                  const installedRemote = (overview?.remote_plugins || []).filter((rp) => rp.installed);
+                  const isRemoteHome = tab === 'remote-desktop' && (selectedRemotePlugin === 'home' || !selectedRemotePlugin);
+                  const RemoteIconFor = (rpId) => {
+                    if (rpId === 'virtual-phone') return Smartphone;
+                    if (rpId === 'physical-phone') return Wifi;
+                    return Monitor;
+                  };
+                  return (
+                    <div key={id} className={`rounded-xl border transition ${tab === 'remote-desktop' ? 'border-slate-800/90 bg-[#0f1627]/70 p-1' : 'border-transparent'}`}>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => { setTab('remote-desktop'); setSelectedRemotePlugin('home'); }}
+                          className={`flex flex-1 min-w-0 items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-xs font-medium transition ${
+                            isRemoteHome
+                              ? 'border border-cyan-500/40 bg-cyan-500/15 text-cyan-100'
+                              : tab === 'remote-desktop'
+                              ? 'border border-transparent text-slate-200 hover:bg-slate-800/60'
+                              : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-2.5">
+                            <Icon className="h-4 w-4 shrink-0" />
+                            <span className="truncate">{label}</span>
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => { e.stopPropagation(); setRemoteTreeOpen((v) => !v); }}
+                          title={remoteTreeOpen ? '收起远程设备插件' : '展开远程设备插件'}
+                          className="inline-flex shrink-0 items-center gap-0.5 rounded-md border border-transparent px-1.5 py-1.5 text-[10px] font-mono text-slate-400 hover:border-slate-700 hover:bg-slate-800/70 hover:text-slate-200"
+                        >
+                          <span>{installedRemote.length}</span>
+                          {remoteTreeOpen ? <ChevronDown className="h-3 w-3" /> : <ChevronRight className="h-3 w-3" />}
+                        </button>
+                      </div>
+
+                      {remoteTreeOpen && (
+                        <div className="ml-3 mt-1 space-y-0.5 border-l border-slate-800/90 pl-2 pb-1">
+                          {installedRemote.map((rp) => {
+                            const RpIcon = RemoteIconFor(rp.id);
+                            const activeRp = tab === 'remote-desktop' && selectedRemotePlugin === rp.id;
+                            return (
+                              <button
+                                key={rp.id}
+                                type="button"
+                                onClick={() => { setTab('remote-desktop'); setSelectedRemotePlugin(rp.id); }}
+                                className={`flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-[11.5px] transition ${
+                                  activeRp
+                                    ? 'border border-cyan-500/35 bg-cyan-500/15 text-cyan-100 font-medium'
+                                    : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                                }`}
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  <RpIcon className="h-3.5 w-3.5 shrink-0 text-cyan-300/90" />
+                                  <span className="truncate">{rp.short_label || rp.name}</span>
+                                </span>
+                              </button>
+                            );
+                          })}
+                          <button
+                            type="button"
+                            onClick={() => { setTab('remote-desktop'); setSelectedRemotePlugin('store'); }}
+                            className={`mt-1 flex w-full items-center justify-center gap-1 rounded-lg border border-dashed px-2 py-1.5 text-[11px] font-medium transition ${
+                              tab === 'remote-desktop' && selectedRemotePlugin === 'store'
+                                ? 'border-cyan-400/70 bg-cyan-500/15 text-cyan-100'
+                                : 'border-slate-700/80 text-cyan-300/90 hover:border-cyan-500/50 hover:bg-cyan-500/10'
+                            }`}
+                          >
+                            <Plus className="h-3 w-3" />
+                            <span>远程设备插件</span>
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                }
+
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => { setTab(id); if (isPoolsItem) setSelectedPool('home'); if (isRemoteItem) setSelectedRemotePlugin('home'); }}
+                    title={navCollapsed ? (badge ? `${label} (${badge})` : label) : undefined}
+                    aria-label={label}
+                    className={`relative flex w-full items-center rounded-lg text-xs font-medium transition ${
+                      navCollapsed ? 'justify-center px-0 py-2' : 'justify-between gap-2 px-3 py-2'
+                    } ${
+                      tab === id
+                        ? 'border border-cyan-500/35 bg-cyan-500/15 text-cyan-200'
+                        : 'border border-transparent text-slate-400 hover:bg-slate-800/50 hover:text-slate-200'
+                    }`}
+                  >
+                    {navCollapsed ? (
+                      <>
                         <Icon className="h-4 w-4 shrink-0" />
-                        <span className="truncate">{label}</span>
-                      </span>
-                      {badge && (
-                        <span className="shrink-0 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-cyan-300">
-                          {badge}
+                        {badge && (
+                          <span className="absolute right-1.5 top-1.5 h-1.5 w-1.5 rounded-full bg-cyan-400" />
+                        )}
+                      </>
+                    ) : (
+                      <>
+                        <span className="flex min-w-0 items-center gap-2.5">
+                          <Icon className="h-4 w-4 shrink-0" />
+                          <span className="truncate">{label}</span>
                         </span>
-                      )}
-                    </>
-                  )}
-                </button>
-              ))}
+                        {badge && (
+                          <span className="shrink-0 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-1.5 py-0.5 text-[9.5px] font-semibold text-cyan-300">
+                            {badge}
+                          </span>
+                        )}
+                      </>
+                    )}
+                  </button>
+                );
+              })}
             </div>
           ))}
         </nav>
@@ -665,6 +876,7 @@ export default function App() {
                     selectedPool={selectedPool}
                     isActive={tab === 'pools'}
                     onSelectPool={setSelectedPool}
+                    onNavigateHome={() => setSelectedPool('home')}
                     onOpenRemoteDesktop={openRemoteDesktop}
                     onRefreshOverview={refreshOverview}
                     onNavigate={navigateTo}
@@ -678,6 +890,10 @@ export default function App() {
                   <RemoteDesktopTab
                     isActive={tab === 'remote-desktop'}
                     pools={overview?.pools || []}
+                    remotePlugins={overview?.remote_plugins || []}
+                    selectedPlugin={selectedRemotePlugin}
+                    onSelectPlugin={setSelectedRemotePlugin}
+                    onRefreshOverview={refreshOverview}
                     desktopIntent={desktopIntent}
                     onConsumeIntent={() => setDesktopIntent(null)}
                     onNavigatePool={(p) => navigateTo('pools', p)}
@@ -688,12 +904,12 @@ export default function App() {
               )}
               {visitedTabs.has('agent-chat') && (
                 <div className={tab === 'agent-chat' ? '' : 'hidden'}>
-                  <AgentChatTab notify={notify} />
+                  <AgentChatTab isActive={tab === 'agent-chat'} notify={notify} />
                 </div>
               )}
               {visitedTabs.has('group-chat') && (
                 <div className={tab === 'group-chat' ? '' : 'hidden'}>
-                  <GroupChatTab notify={notify} />
+                  <GroupChatTab isActive={tab === 'group-chat'} notify={notify} />
                 </div>
               )}
               {visitedTabs.has('orchestration') && (

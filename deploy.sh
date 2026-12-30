@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI Group Chat — Turnkey One-Command Open-Source Deployment Script
+# Space AIES — Turnkey One-Command Open-Source Deployment Script
 # Supports Ubuntu / Debian / Rocky / Arch / WSL2 / rootless Linux servers (x86_64 & ARM64)
 set -euo pipefail
 
@@ -171,7 +171,7 @@ if [ "$SKIP_TESTS" -eq 0 ] && [ -f "$ROOT_DIR/ui/tests/test_network_management.p
 fi
 
 if [ "$FOREGROUND" -eq 1 ]; then
-  echo "[deploy] 5/5 Starting AI Group Chat WebUI in foreground on http://${HOST}:${PORT} ..."
+  echo "[deploy] 5/5 Starting Space AIES WebUI in foreground on http://${HOST}:${PORT} ..."
   # shellcheck disable=SC2086
   exec "$PY" "$ROOT_DIR/ui/server.py" --root "$ROOT_DIR" --host "$HOST" --port "$PORT" $AUTH_FLAGS serve
 fi
@@ -222,7 +222,7 @@ UI_TOKEN="$("$PY" -c "import json,pathlib; p=pathlib.Path('$ROOT_DIR/state/ui_au
 
 echo ""
 echo "=================================================================="
-echo " AI Group Chat Deployed & Running"
+echo " Space AIES Deployed & Running"
 echo "------------------------------------------------------------------"
 echo " Service Mode : $STARTED_MODE"
 echo " Local URL    : http://127.0.0.1:${PORT}"

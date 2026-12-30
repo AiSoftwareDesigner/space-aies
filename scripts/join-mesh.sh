@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# AI Group Chat — Multi-Arch Userspace EasyTier Worker Joiner & Client UI Proxy Installer
+# Space AIES — Multi-Arch Userspace EasyTier Worker Joiner & Client UI Proxy Installer
 # Works without root/sudo on x86_64, aarch64 (ARM64), and armv7 Linux hosts.
 set -euo pipefail
 
@@ -148,7 +148,7 @@ fi
 if [ "$HAVE_SYSTEMD_USER" -eq 1 ]; then
   cat > "$UNIT_DIR/easytier-mesh.service" <<EOF
 [Unit]
-Description=AI Group Chat EasyTier Userspace TCP Mesh
+Description=Space AIES EasyTier Userspace TCP Mesh
 After=network-online.target
 Wants=network-online.target
 
@@ -189,7 +189,7 @@ if [ "$ENABLE_UI_PROXY" -eq 1 ]; then
   if [ "$HAVE_SYSTEMD_USER" -eq 1 ]; then
     cat > "$UNIT_DIR/aigroupchat-ui-proxy.service" <<EOF
 [Unit]
-Description=AI Group Chat Multi-Path Local WebUI Forwarder & Asset Accelerator (:${UI_LISTEN_PORT})
+Description=Space AIES Multi-Path Local WebUI Forwarder & Asset Accelerator (:${UI_LISTEN_PORT})
 After=network-online.target easytier-mesh.service
 
 [Service]

@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "onemin",
+  "name": "1min.AI",
+  "short_label": "1min.AI",
+  "category": "api",
+  "category_label": "API 与扩展",
+  "description": "低额度免费平台插件（按需安装，卸载保留本地历史记录）",
+  "version": "1.0.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "api.key",
+    "gateway.route"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": true,
+  "recommended": false,
+  "is_free_gateway_plugin": true,
+  "builtin_pool": "onemin"
+}

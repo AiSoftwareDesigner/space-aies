@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "id": "zemith",
+  "name": "Zemith",
+  "short_label": "Zemith",
+  "pool_label": "Zemith",
+  "short_desc": "⚠️ 极低额度+仅限网页：每日 1,100 积分（仅够两三轮）",
+  "route_badge": "极低额度 · 仅限网页",
+  "category": "daily_web_session",
+  "recommended": false,
+  "low_quota": true,
+  "low_quota_badge": "⚠️ 极低额度 · 仅够1~3轮",
+  "low_quota_warning": "⚠️ 提示：每日仅 1,100 积分且仅限网页会话，实测仅够 1~3 轮对话，没有实用意义，建议保持卸载。",
+  "gateway_api_supported": false,
+  "has_desktop_app": false,
+  "web_only": true,
+  "scheduling_mode": "web_session",
+  "scheduling_badge": "仅限网页对话 · 无 API / 无 App",
+  "app_support_note": "仅限网页对话：Zemith 无官方开发者 API，也无桌面客户端 App；不支持 API 模型调度，只能通过 :98 隔离浏览器打开网页或 Web 会话 DOM 转发（易受人机验证阻断）",
+  "web_only_warning": "提醒：Zemith 只能基于网页使用，无法通过官网 API Key 或厂商 App 调度模型。卸载后会从网关目录与账号池隐藏，已保存账号凭证会保留，随时可重装。",
+  "models_count": 6,
+  "gateway_prefix": "zemith_",
+  "tagline": "海外多模型工作台：每个免费号每天自动刷新 1,100 Credits，可调 Gemini 4 Hydrogen / GPT-6 Luna / DeepSeek V4.1",
+  "daily_quota": "每账号每日自动刷新 1,100 Credits（无公开开发者 Key，网关通过持久化隔离浏览器会话转发）",
+  "auth_mode": "web_session",
+  "auth_mode_label": "持久化 Web 会话 Cookie + localStorage（自动剥离 Google Cookie）",
+  "urls": {
+    "home_url": "https://www.zemith.com/app",
+    "login_url": "https://www.zemith.com/app",
+    "api_key_url": "",
+    "quota_url": "https://www.zemith.com/pricing",
+    "docs_url": "https://www.zemith.com/"
+  },
+  "gmail_import": {
+    "supported": true,
+    "supports_sealed_gmail": true,
+    "supports_password_2fa": true,
+    "supports_manual_api_key": false,
+    "cookie_weaning": true,
+    "cookie_policy_note": "第三方站点：保存 zemith.com 持久登录态后自动剥离 *.google.* Cookie",
+    "email_restriction": "支持全部 @gmail.com 账号（该平台无 API Key，仅通过 Gmail 登录保存网页会话）",
+    "automation_level": "有头沙箱自动登录（若遇 Cloudflare 验证框会在 :98 远程桌面弹出供单击确认，一次登录后持久保持）"
+  },
+  "how_to_add_steps": [
+    "方式1（最推荐）：点击「导入已固化 Gmail」勾选已固化 Gmail，自动在 :98 沙箱完成 Google 登录并固化网页会话。",
+    "方式2（可视化登录）：点「在 :98 隔离浏览器打开网页」亲眼看到 Zemith 界面并点 Sign In with Google，系统自动核验保存。"
+  ],
+  "account_fields": [
+    "绑定 Gmail 邮箱（专属 Clash 代理端口）",
+    "持久化 Web 会话（profiles/<acct>/storage_state.json 站内 Cookie + localStorage）",
+    "第三方 Google Cookie 断奶标记"
+  ],
+  "free_models": [
+    "zemith_gemini-4-hydrogen",
+    "zemith_gemini-3.5-flash-lite",
+    "zemith_gpt-6-luna",
+    "zemith_deepseek-v4.1-flash",
+    "zemith_qwen-3.8-flash",
+    "zemith_minimax-m3.1-flash"
+  ]
+}

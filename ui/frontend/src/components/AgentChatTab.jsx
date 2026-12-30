@@ -577,7 +577,7 @@ function loadAgentSaved() {
 const _savedAgent = loadAgentSaved();
 let nextTabNum = _savedAgent ? Math.max(2, ..._savedAgent.tabs.map((t) => Number(t.tabId || 0) + 1)) : 2;
 
-export default function AgentChatTab({ notify }) {
+export default function AgentChatTab({ isActive = true, notify }) {
   const [models, setModels] = useState([]);
   const [tabs, setTabs] = useState(() => _savedAgent?.tabs || [makeTab(1)]);
   const [activeTabId, setActiveTabId] = useState(() => _savedAgent?.activeTabId || 1);
@@ -2746,7 +2746,7 @@ export default function AgentChatTab({ notify }) {
             <div className={`min-w-0 lg:w-[var(--desk-w)] lg:shrink-0 ${isAligned ? 'min-h-0 lg:h-full' : ''}`}>
               <BotVirtualDesktopPane
                 botId={activeTab?.bot || 'antigravity'}
-                active={showBotDesktop}
+                active={isActive && showBotDesktop}
                 workspacePath={activeProjectPath}
                 onClose={() => setShowBotDesktop(false)}
                 notify={notify}

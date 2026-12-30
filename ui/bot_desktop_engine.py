@@ -1202,6 +1202,7 @@ class LocalBotDesktopManager:
         self._list_cache: tuple[float, dict[str, Any]] = (0.0, {})
         self._last_proc_scan: tuple[float, dict[str, list[dict[str, Any]]]] = (0.0, {})
         self._win_cache: dict[str, tuple[float, list[dict[str, str]], dict[str, str]]] = {}
+        self._frame_micro_cache: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
 
     def invalidate_catalog_cache(self) -> None:
         _invalidate_proc_scan_cache()
@@ -1324,6 +1325,29 @@ class LocalBotDesktopManager:
                             xtest.fake_input(d, X.ButtonRelease, wbtn)
                         d.sync()
                         return True
+                    # Focus & raise window under pointer BEFORE ButtonPress on virtual displays (bare Xvfb / WM frames)
+                    if ev_type in ("mousedown", "click", "dblclick") and display != ":0":
+                        with contextlib.suppress(Exception):
+                            d.sync()
+                            qp = d.screen().root.query_pointer()
+                            top_child = getattr(qp, "child", None) if qp else None
+                            if top_child and top_child != X.NONE:
+                                with contextlib.suppress(Exception):
+                                    top_child.raise_window()
+                                target_win = top_child
+                                cur_w = top_child
+                                for _ in range(4):
+                                    sub_qp = cur_w.query_pointer()
+                                    sub_c = getattr(sub_qp, "child", None) if sub_qp else None
+                                    if not sub_c or sub_c == X.NONE:
+                                        break
+                                    attrs = sub_c.get_attributes()
+                                    if getattr(attrs, "map_state", 0) == X.IsViewable and getattr(attrs, "win_class", 1) == X.InputOutput:
+                                        target_win = sub_c
+                                    cur_w = sub_c
+                                with contextlib.suppress(Exception):
+                                    target_win.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
+                                d.sync()
                     btn = 3 if ev_type == "rightclick" else max(1, min(int(button or 1), 5))
                     if ev_type == "mousedown":
                         xtest.fake_input(d, X.ButtonPress, btn)
@@ -1336,12 +1360,6 @@ class LocalBotDesktopManager:
                     else:
                         xtest.fake_input(d, X.ButtonPress, btn)
                         xtest.fake_input(d, X.ButtonRelease, btn)
-                    if ev_type in ("click", "dblclick", "mouseup") and display != ":0":
-                        with contextlib.suppress(Exception):
-                            qp = d.screen().root.query_pointer()
-                            if qp and getattr(qp, "child", None) and qp.child != X.NONE:
-                                qp.child.raise_window()
-                                qp.child.set_input_focus(X.RevertToPointerRoot, X.CurrentTime)
                     d.sync()
                     return True
                 except Exception:
@@ -2308,6 +2326,20 @@ class LocalBotDesktopManager:
 
         q = max(35, min(int(quality or 68), 92))
         sc = max(0.5, min(float(scale or 1.0), 1.0))
+        target_str = format_bot_target(SELF_HOST_ID, bot_id, mode)
+        micro_key = (disp, q, int(round(sc * 100)))
+        now_m = time.monotonic()
+        cached_f = self._frame_micro_cache.get(micro_key)
+        if cached_f is not None and (now_m - cached_f[0]) < 0.028:
+            cf = cached_f[1]
+            if prev_hash and cf.get("raw_hash") == prev_hash:
+                return {
+                    **cf,
+                    "unchanged": True,
+                    "jpeg": b"",
+                    "target": target_str,
+                }
+            return {**cf, "unchanged": False, "target": target_str}
 
         shot = None
         with self._get_capture_lock(disp):
@@ -2337,7 +2369,6 @@ class LocalBotDesktopManager:
             raw_sig = hashlib.blake2b(shot.bgra, digest_size=12).hexdigest()
 
         state_hash = f"{disp}:{raw_sig}:{q}:{out_w}x{out_h}"
-        target_str = format_bot_target(SELF_HOST_ID, bot_id, mode)
         if prev_hash and state_hash == prev_hash:
             return {
                 "unchanged": True,
@@ -2376,7 +2407,7 @@ class LocalBotDesktopManager:
             img.save(buf, format="JPEG", quality=q, optimize=False)
             jpeg_bytes = buf.getvalue()
 
-        return {
+        result_frame = {
             "unchanged": False,
             "raw_hash": state_hash,
             "jpeg": jpeg_bytes,
@@ -2389,6 +2420,8 @@ class LocalBotDesktopManager:
             "source": resolved.get("source") or "",
             "stream_backend": f"x11-{SELF_HOST_ID}",
         }
+        self._frame_micro_cache[micro_key] = (time.monotonic(), result_frame)
+        return result_frame
 
     def dispatch_input(self, bot_id: str, event: dict[str, Any], *, mode: str = "auto") -> dict[str, Any]:
         resolved = self.resolve_effective_display(bot_id, mode, auto_start=True)
@@ -2403,6 +2436,8 @@ class LocalBotDesktopManager:
             return {"ok": False, "error": f"{SELF_HOST_ID} 未安装 xdotool"}
 
         ev_type = str(event.get("type") or "").strip().lower()
+        if ev_type != "mousemove":
+            self._frame_micro_cache.clear()
         sw = max(1.0, float(event.get("stream_width") or 1440))
         sh = max(1.0, float(event.get("stream_height") or 900))
         dw = max(1.0, float(event.get("device_width") or sw))
@@ -2463,6 +2498,9 @@ class LocalBotDesktopManager:
                 return {"ok": rc == 0, "action": "wheel", "output": out}
             if ev_type == "rightclick":
                 btn = "3"
+            if ev_type in ("mousedown", "click", "dblclick") and disp != ":0":
+                _run_xd(["mousemove", str(x), str(y)], timeout=1.2)
+                _focus_under_pointer()
             if ev_type == "dblclick":
                 rc, out = _run_xd(["mousemove", str(x), str(y), "click", "--repeat", "2", "--delay", "50", btn])
             elif ev_type == "mousedown":
@@ -2471,8 +2509,6 @@ class LocalBotDesktopManager:
                 rc, out = _run_xd(["mousemove", str(x), str(y), "mouseup", btn])
             else:
                 rc, out = _run_xd(["mousemove", str(x), str(y), "click", btn])
-            if rc == 0 and ev_type in ("click", "dblclick", "mouseup") and disp != ":0":
-                _focus_under_pointer()
             return {"ok": rc == 0, "action": ev_type, "x": x, "y": y, "output": out}
 
         if ev_type == "drag":
@@ -3027,9 +3063,12 @@ def build_daemon_app():
         res = await asyncio.to_thread(LOCAL_MANAGER.dispatch_input, bot_id, ev, mode=mode)
         return web.json_response(res)
 
+    active_ws_set: set[Any] = set()
+
     async def handle_ws(request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=4 * 1024 * 1024)
         await ws.prepare(request)
+        active_ws_set.add(ws)
         raw_target = request.query.get("target") or f"bot:{SELF_HOST_ID}:antigravity"
         try:
             _, init_bot, init_mode = parse_bot_target(raw_target)
@@ -3056,16 +3095,18 @@ def build_daemon_app():
             last_hash = ""
             last_meta = None
             idle_streak = 0
+            last_keepalive_ts = time.monotonic()
             while not ws.closed:
                 if state["paused"]:
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(wake_evt.wait(), timeout=0.5)
                     wake_evt.clear()
                     continue
-                if state["client_acks"] and (state["sent_seq"] - state["ack_seq"]) >= 4:
+                if state["client_acks"] and (state["sent_seq"] - state["ack_seq"]) >= 2:
                     ack_evt.clear()
-                    with contextlib.suppress(asyncio.TimeoutError):
-                        await asyncio.wait_for(ack_evt.wait(), timeout=0.16)
+                    if (state["sent_seq"] - state["ack_seq"]) >= 2:
+                        with contextlib.suppress(asyncio.TimeoutError):
+                            await asyncio.wait_for(ack_evt.wait(), timeout=0.14)
                 prev_h = "" if state["force_keyframe"] else last_hash
                 try:
                     frame = await asyncio.to_thread(
@@ -3089,10 +3130,15 @@ def build_daemon_app():
                             "device_height": frame["device_height"],
                             "display": frame.get("display") or "",
                             "stream_backend": f"x11-{SELF_HOST_ID}-direct",
+                            "seq": state["sent_seq"],
                         })
                         last_meta = meta_key
                     if frame.get("unchanged") and prev_h:
                         idle_streak = min(idle_streak + 1, 8)
+                        now_m = time.monotonic()
+                        if (now_m - last_keepalive_ts) >= 2.0 and not ws.closed:
+                            await ws.send_json({"type": "keepalive", "ts": int(time.time() * 1000), "seq": state["sent_seq"]})
+                            last_keepalive_ts = now_m
                     else:
                         jpeg = frame.get("jpeg") or b""
                         if jpeg:
@@ -3100,6 +3146,7 @@ def build_daemon_app():
                             state["sent_seq"] += 1
                             last_hash = str(frame.get("raw_hash") or "")
                             idle_streak = 0
+                            last_keepalive_ts = time.monotonic()
                         else:
                             idle_streak = min(idle_streak + 1, 8)
                 except Exception as exc:
@@ -3108,7 +3155,7 @@ def build_daemon_app():
                         await asyncio.sleep(0.9)
                         continue
 
-                interval = 0.018 if idle_streak == 0 else (0.04 if idle_streak <= 3 else 0.11)
+                interval = 0.026 if idle_streak == 0 else (0.05 if idle_streak <= 3 else 0.12)
                 try:
                     await asyncio.wait_for(wake_evt.wait(), timeout=interval)
                     wake_evt.clear()
@@ -3170,7 +3217,10 @@ def build_daemon_app():
                     wake_evt.set()
                 elif mtype == "frame_ack":
                     state["client_acks"] = True
-                    state["ack_seq"] = max(state["ack_seq"], int(data.get("seq") or state["sent_seq"]))
+                    if "seq" in data and data.get("seq") is not None:
+                        state["ack_seq"] = max(state["ack_seq"], min(state["sent_seq"], int(data["seq"])))
+                    else:
+                        state["ack_seq"] = min(state["sent_seq"], state["ack_seq"] + 1)
                     ack_evt.set()
                 elif mtype == "refresh":
                     state["force_keyframe"] = True
@@ -3211,6 +3261,7 @@ def build_daemon_app():
                 if not t.cancelled():
                     _ = t.exception()
         finally:
+            active_ws_set.discard(ws)
             for t in (t_send, t_recv, t_move):
                 if not t.done():
                     t.cancel()
@@ -3218,7 +3269,15 @@ def build_daemon_app():
                 await ws.close()
         return ws
 
+    async def _close_daemon_ws(_app: web.Application) -> None:
+        for w in list(active_ws_set):
+            if not w.closed:
+                with contextlib.suppress(Exception):
+                    await w.close()
+        active_ws_set.clear()
+
     app = web.Application(middlewares=[cors_middleware], client_max_size=8 * 1024 * 1024)
+    app.on_shutdown.append(_close_daemon_ws)
     app.router.add_route("OPTIONS", "/{tail:.*}", lambda _r: web.Response(status=204))
     app.router.add_get("/health", handle_health)
     app.router.add_get("/local/bot-desktop/list", handle_list)

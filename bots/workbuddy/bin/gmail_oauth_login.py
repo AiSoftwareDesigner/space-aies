@@ -68,6 +68,8 @@ def _http_json(
     *,
     method: str = "GET",
     body: dict[str, Any] | None = None,
+    proxy_mode: str = "default",
+    proxy_url: str = "",
 ) -> tuple[int, Any]:
     data = json.dumps(body).encode("utf-8") if body is not None else None
     hdrs = dict(headers)
@@ -75,39 +77,88 @@ def _http_json(
         hdrs["Content-Type"] = "application/json"
     req = urllib.request.Request(url, data=data, method=method, headers=hdrs)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        if proxy_mode == "direct":
+            opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+            ctx_mgr = opener.open(req, timeout=timeout)
+        elif proxy_mode == "explicit" and proxy_url:
+            opener = urllib.request.build_opener(
+                urllib.request.ProxyHandler({"http": proxy_url, "https": proxy_url})
+            )
+            ctx_mgr = opener.open(req, timeout=timeout)
+        else:
+            ctx_mgr = urllib.request.urlopen(req, timeout=timeout)
+        with ctx_mgr as r:
             raw = r.read().decode("utf-8", errors="replace")
             return int(r.status), json.loads(raw)
     except urllib.error.HTTPError as he:
         try:
-            body = json.loads(he.read().decode("utf-8", errors="replace"))
+            err_body = json.loads(he.read().decode("utf-8", errors="replace"))
         except Exception:
-            body = {}
-        return int(he.code), body
-    except Exception:
-        return 0, {}
+            err_body = {}
+        return int(he.code), err_body
+    except Exception as exc:
+        return 0, {"_error": f"{type(exc).__name__}: {exc}"}
 
 
-def _fetch_auth_state() -> dict[str, Any]:
-    code, j = _http_json(f"{API}/v2/plugin/auth/state?platform=workbuddy-ai", HDRS, timeout=20.0, method="POST", body={})
-    if code == 200 and isinstance(j, dict) and isinstance(j.get("data"), dict):
-        return j["data"]
-    raise RuntimeError(f"workbuddy auth/state failed: HTTP {code}")
+def _fetch_auth_state(proxy_url: str = "") -> dict[str, Any]:
+    routes: list[tuple[str, str]] = [
+        ("https://www.workbuddy.ai", "direct"),
+        ("https://www.codebuddy.ai", "direct"),
+    ]
+    if proxy_url:
+        routes.append(("https://www.workbuddy.ai", "explicit"))
+    routes.extend([
+        ("https://www.workbuddy.ai", "default"),
+        ("https://www.codebuddy.ai", "default"),
+    ])
+    last_err = "unknown"
+    for round_idx in range(2):
+        for base_api, p_mode in routes:
+            code, j = _http_json(
+                f"{base_api}/v2/plugin/auth/state?platform=workbuddy-ai",
+                HDRS,
+                timeout=15.0,
+                method="POST",
+                body={},
+                proxy_mode=p_mode,
+                proxy_url=proxy_url,
+            )
+            if code == 200 and isinstance(j, dict) and isinstance(j.get("data"), dict):
+                return j["data"]
+            err_detail = j.get("_error") if isinstance(j, dict) else ""
+            last_err = f"{base_api} ({p_mode}): HTTP {code}" + (f" {err_detail}" if err_detail else "")
+        if round_idx == 0:
+            time.sleep(0.5)
+    raise RuntimeError(f"workbuddy auth/state failed after retries: {last_err}")
 
 
-def _poll_wb_token(state_tok: str) -> dict[str, Any] | None:
-    code, j = _http_json(f"{API}/v2/plugin/auth/token?state={state_tok}", HDRS, timeout=10.0)
-    if code == 200 and isinstance(j, dict):
-        data = j.get("data")
-        if isinstance(data, dict) and data.get("accessToken"):
-            auth = dict(data)
-            now = int(time.time() * 1000)
-            if not auth.get("expiresAt") and auth.get("expiresIn"):
-                auth["expiresAt"] = now + int(auth["expiresIn"]) * 1000
-            if not auth.get("refreshExpiresAt") and auth.get("refreshExpiresIn"):
-                auth["refreshExpiresAt"] = now + int(auth["refreshExpiresIn"]) * 1000
-            auth["lastRefreshTime"] = now
-            return auth
+def _poll_wb_token(state_tok: str, proxy_url: str = "") -> dict[str, Any] | None:
+    modes: list[str] = ["direct"]
+    if proxy_url:
+        modes.append("explicit")
+    modes.append("default")
+    for p_mode in modes:
+        code, j = _http_json(
+            f"{API}/v2/plugin/auth/token?state={state_tok}",
+            HDRS,
+            timeout=10.0,
+            proxy_mode=p_mode,
+            proxy_url=proxy_url,
+        )
+        if code == 200 and isinstance(j, dict):
+            data = j.get("data")
+            if isinstance(data, dict) and data.get("accessToken"):
+                auth = dict(data)
+                now = int(time.time() * 1000)
+                if not auth.get("expiresAt") and auth.get("expiresIn"):
+                    auth["expiresAt"] = now + int(auth["expiresIn"]) * 1000
+                if not auth.get("refreshExpiresAt") and auth.get("refreshExpiresIn"):
+                    auth["refreshExpiresAt"] = now + int(auth["refreshExpiresIn"]) * 1000
+                auth["lastRefreshTime"] = now
+                return auth
+            return None
+        if code != 0:
+            return None
     return None
 
 
@@ -317,7 +368,7 @@ def main() -> int:
     target_email = str(args.email or creds.get("raw_email") or creds.get("email") or "").strip()
     proxy_url = str(args.proxy or resolve_proxy_for_pool_account(ROOT_DIR, "workbuddy", acct, email_hint=target_email) or "").strip()
 
-    state_obj = _fetch_auth_state()
+    state_obj = _fetch_auth_state(proxy_url=proxy_url)
     state_tok = str(state_obj.get("state") or "")
     auth_url = str(state_obj.get("authUrl") or "")
     if not state_tok or not auth_url:
@@ -345,7 +396,7 @@ def main() -> int:
         if now - token_cache["last_poll"] < 1.8:
             return False
         token_cache["last_poll"] = now
-        tok = _poll_wb_token(state_tok)
+        tok = _poll_wb_token(state_tok, proxy_url=proxy_url)
         if tok:
             token_cache["auth"] = tok
             return True
@@ -391,7 +442,7 @@ def main() -> int:
                 g_state: dict[str, Any] = {"sent_ts": time.time()}
                 announced_wait = False
                 disp_v = str(env.get("DISPLAY") or os.environ.get("DISPLAY") or ":0").strip() or ":0"
-                tgt_v = "recovery" if disp_v == ":98" else "display0"
+                tgt_v = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp_v == ":98" else "display0"))
                 if not headless and disp_v:
                     focus_display_chrome_window(disp_v, profile_dir=prof_dir, pid=os.getpid(), wait_sec=1.5)
 

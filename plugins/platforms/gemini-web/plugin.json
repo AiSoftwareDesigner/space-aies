@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "gemini-web",
+  "name": "Gemini Web",
+  "short_label": "Gemini Web",
+  "category": "web",
+  "category_label": "Web 桥接",
+  "description": "网页端 :8796 MCP 多通道并发桥接，支持 DSH 工具闭环调用",
+  "version": "2.2.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "browser.bridge",
+    "mcp.bind"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": false,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "gemini-web"
+}

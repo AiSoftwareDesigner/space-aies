@@ -457,5 +457,194 @@ class TestGmailAccountOpsAndHardening(AioHTTPTestCase):
         self.assertEqual(seen_proxies, ["http://127.0.0.1:17955", "http://127.0.0.1:17940"])
 
 
+    def test_safe_base32_extractor_ignores_english_ui_prose(self):
+        prose_items = [
+            {"tag": "div", "text": "Enter setup key or scan barcode in your Google Authenticator app", "leaf": True},
+            {"tag": "div", "text": "Make sure time based is selected and tap Add", "leaf": True},
+            {"tag": "span", "text": "Your email address demopro01@gmail.com", "leaf": True},
+        ]
+        self.assertEqual(gmail_ops._extract_authenticator_base32_from_items(prose_items), "")
+
+        spaced_items = prose_items + [
+            {"tag": "div", "text": "1. Enter your email and this key (spaces don't matter): jbsw y3dp ehpk 3pxp krug s4za nfzs ayja", "leaf": True},
+        ]
+        self.assertEqual(
+            gmail_ops._extract_authenticator_base32_from_items(spaced_items),
+            "JBSWY3DPEHPK3PXPKRUGS4ZANFZSAYJA",
+        )
+
+        strong_alpha_items = prose_items + [
+            {"tag": "strong", "text": "abcdefghijklmnop qrstuvwxyzabcdef", "leaf": True},
+        ]
+        self.assertEqual(
+            gmail_ops._extract_authenticator_base32_from_items(strong_alpha_items),
+            "ABCDEFGHIJKLMNOPQRSTUVWXYZABCDEF",
+        )
+
+    def test_batch_update_rotates_2fa_before_password_and_recovery(self):
+        email_dir.save_email_credentials(self.root, {
+            "email": "alice@gmail.com",
+            "password": "InitPassword!1",
+            "totp_secret": "JBSWY3DPEHPK3PXP",
+            "recovery_email": "before@outlook.com",
+        })
+        call_order = []
+        seen_totp_in_pw = []
+        fake_page = mock.MagicMock()
+        fake_ctx = mock.MagicMock()
+        fake_ctx.pages = [fake_page]
+        fake_ctx.storage_state.return_value = {"cookies": [], "origins": []}
+        fake_pw_inst = mock.MagicMock()
+        fake_pw_inst.chromium.launch_persistent_context.return_value = fake_ctx
+        fake_pw_cm = mock.MagicMock()
+        fake_pw_cm.__enter__.return_value = fake_pw_inst
+        fake_pw_cm.__exit__.return_value = False
+
+        def _fake_rot(*args, **kwargs):
+            call_order.append("rotate_2fa")
+            return True, "", {"new_totp_secret": "KRUGS4ZANFZSAYJA"}
+
+        def _fake_pw(*args, **kwargs):
+            call_order.append("change_password")
+            seen_totp_in_pw.append(kwargs["creds"].get("totp_secret"))
+            return True, "", {"new_password": "NewPassword!888"}
+
+        def _fake_rec(*args, **kwargs):
+            call_order.append("change_recovery_email")
+            return True, "", {"new_recovery_email": "after@gmail.com"}
+
+        with (
+            mock.patch.object(pools, "_resolve_chrome_binary", return_value="/opt/google/chrome/chrome"),
+            mock.patch.object(pools, "_x11_socket_ready", return_value=False),
+            mock.patch("gmail_account_ops.gsv.terminate_chrome_owning_profile", return_value=[]),
+            mock.patch("gmail_account_ops.gsv.merge_freshest_google_cookies_into_profile", return_value={"ok": True}),
+            mock.patch("gmail_account_ops.gsv.record_google_sso_success", return_value={"ok": True}),
+            mock.patch("gmail_account_ops.verify_gmail_page_identity", return_value={"status": "session_ok", "matched": True, "verified_email": "alice@gmail.com"}),
+            mock.patch("gmail_account_ops._op_rotate_2fa", side_effect=_fake_rot),
+            mock.patch("gmail_account_ops._op_change_password", side_effect=_fake_pw),
+            mock.patch("gmail_account_ops._op_change_recovery_email", side_effect=_fake_rec),
+            mock.patch("patchright.sync_api.sync_playwright", return_value=fake_pw_cm, create=True),
+        ):
+            res = gmail_ops.run_gmail_account_ops_sync(self.root, {
+                "email": "alice@gmail.com",
+                "op": "batch_update",
+                "new_password": "NewPassword!888",
+                "new_recovery_email": "after@gmail.com",
+                "rotate_2fa": True,
+            })
+
+        self.assertTrue(res["ok"])
+        self.assertEqual(call_order, ["rotate_2fa", "change_password", "change_recovery_email"])
+        self.assertEqual(seen_totp_in_pw, ["KRUGS4ZANFZSAYJA"])
+        self.assertEqual(res["changed_fields"], ["password", "recovery_email", "totp_secret"])
+
+    @unittest_run_loop
+    async def test_interactive_waiting_input_and_live_code_submission_api(self):
+        import asyncio as _aio
+        import queue as _q
+        import threading as _th
+
+        email_dir.save_email_credentials(self.root, {
+            "email": "alice@gmail.com",
+            "password": "InitPassword!1",
+            "totp_secret": "JBSWY3DPEHPK3PXP",
+        })
+
+        fake_page = mock.MagicMock()
+        url_holder = {"url": "https://accounts.google.com/v3/signin/challenge/totp"}
+        type(fake_page).url = mock.PropertyMock(side_effect=lambda: url_holder["url"])
+
+        fake_totp_box = mock.MagicMock()
+        fake_totp_box.count.return_value = 1
+        fake_totp_box.is_visible.return_value = True
+
+        def _on_type(val, **kw):
+            if val == "654321":
+                url_holder["url"] = "https://myaccount.google.com/signinoptions/password?hl=en"
+
+        fake_totp_box.type.side_effect = _on_type
+
+        fake_pw_box = mock.MagicMock()
+        fake_pw_box.count.return_value = 0
+
+        def _loc(sel):
+            m = mock.MagicMock()
+            if "totpPin" in sel or 'type="tel"' in sel:
+                m.count.return_value = 1
+                m.first = fake_totp_box
+                return m
+            m.count.return_value = 0
+            m.first = fake_pw_box
+            return m
+
+        fake_page.locator.side_effect = _loc
+
+        job_obj = {
+            "job_id": "gops_testwait01",
+            "email": "alice@gmail.com",
+            "op": "change_password",
+            "status": "running",
+            "logs": [],
+            "_input_q": _q.Queue(),
+            "_cancel_ev": _th.Event(),
+        }
+        with gmail_ops._ACCOUNT_OPS_LOCK:
+            gmail_ops._ACCOUNT_OP_JOBS["gops_testwait01"] = job_obj
+
+        interactive_ctx = {
+            "enabled": True,
+            "job": job_obj,
+            "root": self.root,
+            "display": ":98",
+            "input_q": job_obj["_input_q"],
+            "cancel_ev": job_obj["_cancel_ev"],
+            "manual_wait_sec": 30.0,
+            "totp_mismatch": False,
+        }
+        creds_ref = {"password": "InitPassword!1", "totp_secret": "JBSWY3DPEHPK3PXP"}
+
+        def _run_reauth():
+            with (
+                mock.patch.object(email_dir, "_is_gmail_challenge_screen", return_value=(False, "")),
+                mock.patch.object(email_dir, "_gmail_perform_page_login", side_effect=RuntimeError("Google 2FA 验证码被拒（Wrong code）")),
+            ):
+                return gmail_ops._complete_google_reauth_if_needed(
+                    fake_page,
+                    email_addr="alice@gmail.com",
+                    password="InitPassword!1",
+                    totp_secret="JBSWY3DPEHPK3PXP",
+                    return_url="https://myaccount.google.com/signinoptions/password?hl=en",
+                    creds_ref=creds_ref,
+                    interactive_ctx=interactive_ctx,
+                    log_fn=lambda s: None,
+                )
+
+        fut = _aio.get_running_loop().run_in_executor(None, _run_reauth)
+        for _ in range(30):
+            await _aio.sleep(0.05)
+            st = gmail_ops.get_gmail_account_op_status("gops_testwait01")
+            if st["status"] == "waiting_input":
+                break
+
+        st = gmail_ops.get_gmail_account_op_status("gops_testwait01")
+        self.assertEqual(st["status"], "waiting_input")
+        self.assertTrue(st["totp_mismatch"])
+
+        # Submit live 6-digit code over the HTTP route
+        resp = await self.client.post(
+            "/api/emails/gmail/account-ops/gops_testwait01/input",
+            headers={"Authorization": "Bearer test-ui-pass-123456"},
+            json={"input": "654 321"},
+        )
+        self.assertEqual(resp.status, 200)
+        body = await resp.json()
+        self.assertTrue(body["ok"])
+
+        ok_reauth, err_reauth = await fut
+        self.assertTrue(ok_reauth)
+        self.assertEqual(err_reauth, "")
+        self.assertEqual(creds_ref.get("_last_used_totp_code"), "654321")
+
+
 if __name__ == "__main__":
     unittest.main()

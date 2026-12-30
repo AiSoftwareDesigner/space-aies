@@ -919,7 +919,8 @@ class TestEmailDirectoryBackend(AioHTTPTestCase):
                 self.assertEqual(s1["sealed_count"], 1)
                 self.assertEqual(s2["sealed_count"], 1)
 
-        # Verify acquire_recovery_handoff_slot queues cleanly via on_wait when lock is held
+        # Verify acquire_recovery_handoff_slot queues cleanly via on_wait when single-slot lock is held
+        PH.reset_recovery_handoff_coordinator(max_slots=1)
         waited = []
         with PH.acquire_recovery_handoff_slot():
             res_flag = []
@@ -935,7 +936,7 @@ class TestEmailDirectoryBackend(AioHTTPTestCase):
         self.assertEqual(res_flag, ["acquired"])
 
         # Verify saving-phase protection and cancel_holder preemption
-        PH.reset_recovery_handoff_coordinator()
+        PH.reset_recovery_handoff_coordinator(max_slots=1)
         cancelled_calls = []
         holder_ready = __import__("threading").Event()
         release_save = __import__("threading").Event()

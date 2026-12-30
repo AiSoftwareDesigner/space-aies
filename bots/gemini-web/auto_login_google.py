@@ -390,7 +390,7 @@ def login_google_rc(
 
             if not password and wait_manual:
                 disp_m = str(env.get("DISPLAY") or ":0").strip() or ":0"
-                tgt_m = "recovery" if disp_m == ":98" else "display0"
+                tgt_m = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp_m == ":98" else "display0"))
                 print(f"[{acct}] [HANDOFF_REQUIRED] target={tgt_m} display={disp_m} reason=未配置密码，请在下方画面输入密码完成登录", flush=True)
                 print(f"[{acct}] 未录入账号密码，已在远程桌面 ({disp_m}) 打开可见 Chrome，请在「实时交互桌面」完成 Google 登录…", flush=True)
                 ok_m, det_m = _wait_manual_loop(ctx, page, acct, email, (0 if (wait_manual and timeout <= 0) else max(timeout, 300)), creds={raw_email: email, email: email, password: password, password_alt: pw_alt, totp_secret: totp_secret, totp_secret_old: totp_old, recovery_email: recovery_email})

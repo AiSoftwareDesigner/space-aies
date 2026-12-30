@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "claude",
+  "name": "Claude CLI",
+  "short_label": "Claude CLI",
+  "category": "cli",
+  "category_label": "桌面与 CLI",
+  "description": "Claude Code CLI 账号与 API 凭据池，支持冷却管理与多策略切换",
+  "version": "1.7.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "sso.delegate",
+    "client.switch"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": false,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "claude"
+}

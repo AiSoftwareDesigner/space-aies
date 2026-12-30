@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "id": "overchat",
+  "name": "Overchat AI",
+  "short_label": "Overchat",
+  "pool_label": "Overchat AI",
+  "short_desc": "⚠️ 极低额度+仅限网页：每日 100 积分（仅够两三轮）",
+  "route_badge": "极低额度 · 仅限网页",
+  "category": "daily_web_session",
+  "recommended": false,
+  "low_quota": true,
+  "low_quota_badge": "⚠️ 极低额度 · 仅够1~3轮",
+  "low_quota_warning": "⚠️ 提示：每日仅 100 积分且仅限网页会话，实测仅够两三轮对话，没有实用意义，建议保持卸载。",
+  "gateway_api_supported": false,
+  "has_desktop_app": false,
+  "web_only": true,
+  "scheduling_mode": "web_session",
+  "scheduling_badge": "仅限网页对话 · 无 API / 无 App",
+  "app_support_note": "仅限网页对话：Overchat AI 无官方开发者 API，也无桌面客户端 App；不支持 API 模型调度，只能通过 :98 隔离浏览器打开网页或 Web 会话 DOM 转发",
+  "web_only_warning": "提醒：Overchat AI 只能基于网页使用，无法通过官网 API Key 或厂商 App 调度模型。卸载后会从网关目录与账号池隐藏，已保存账号凭证会保留，随时可重装。",
+  "models_count": 2,
+  "gateway_prefix": "overchat_",
+  "tagline": "轻量海外多模型聚合聊天站：Google 一键登录每日送 100 免费积分，支持 Gemini 3.8 Flash 与 GPT-6 Luna",
+  "daily_quota": "每账号每日刷新 100 Credits（无公开 Key，网关通过持久化隔离浏览器会话转发）",
+  "auth_mode": "web_session",
+  "auth_mode_label": "持久化 Web 会话 Cookie + localStorage（自动剥离 Google Cookie）",
+  "urls": {
+    "home_url": "https://overchat.ai/web/",
+    "login_url": "https://overchat.ai/web/",
+    "api_key_url": "",
+    "quota_url": "https://overchat.ai/pricing",
+    "docs_url": "https://overchat.ai/"
+  },
+  "gmail_import": {
+    "supported": true,
+    "supports_sealed_gmail": true,
+    "supports_password_2fa": true,
+    "supports_manual_api_key": false,
+    "cookie_weaning": true,
+    "cookie_policy_note": "第三方站点：完成 Google OAuth 保存 overchat.ai 会话后立即清除 *.google.* Cookie",
+    "email_restriction": "支持全部 @gmail.com 账号",
+    "automation_level": "全自动：自动点 Sign in -> Continue with Google 完成登录并持久化站内会话"
+  },
+  "how_to_add_steps": [
+    "方式1（最推荐）：点击「导入已固化 Gmail」勾选已固化 Gmail，自动完成 Google 登录并保存持久会话。",
+    "方式2：点击「在 :98 隔离浏览器打开网页」直接在可视化浏览器里体验 Overchat 并登录。"
+  ],
+  "account_fields": [
+    "绑定 Gmail 邮箱（专属 Clash 代理端口）",
+    "持久化 Web 会话（profiles/<acct>/storage_state.json）",
+    "第三方 Google Cookie 断奶标记"
+  ],
+  "free_models": [
+    "overchat_gemini-3.8-flash",
+    "overchat_gpt-6-luna"
+  ]
+}

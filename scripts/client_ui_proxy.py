@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Multi-Path Make-Before-Break Local Forwarder, RTT Racer & Asset Cache for AI Group Chat WebUI.
+"""Multi-Path Make-Before-Break Local Forwarder, RTT Racer & Asset Cache for Space AIES WebUI.
 
-Designed for client laptops / workstations connecting to a remote AI Group Chat control plane across
+Designed for client laptops / workstations connecting to a remote Space AIES control plane across
 NAT / UDP-blocked corporate networks:
 1. Continuously races HTTP `/health` RTT across:
    - `lan-direct` (`<remote-host>:<remote-port>`, ~1-3ms when on the same LAN)
@@ -37,7 +37,7 @@ IMMUTABLE_ASSET_RE = re.compile(
 
 
 def parse_args() -> argparse.Namespace:
-    ap = argparse.ArgumentParser(description="AI Group Chat Multi-Path Local WebUI Accelerator")
+    ap = argparse.ArgumentParser(description="Space AIES Multi-Path Local WebUI Accelerator")
     ap.add_argument("--listen-host", default=os.environ.get("AIGC_UI_LISTEN_HOST", "127.0.0.1"))
     ap.add_argument("--listen-port", type=int, default=int(os.environ.get("AIGC_UI_LISTEN_PORT", "8090")))
     ap.add_argument(

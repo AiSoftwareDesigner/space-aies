@@ -319,8 +319,6 @@ def _inspect_chrome_google_cookies(prof_dir: Path) -> dict[str, Any]:
     if not prof_dir.is_dir():
         return {"has_cookies": False, "has_root_sid": False, "auth_hits": [], "count": 0, "mtime": 0, "db_path": "", "cookie_expires_at": 0}
     info = gsv.inspect_chrome_cookies_summary(prof_dir)
-    cookies, _ = gsv.extract_profile_cookies_plaintext(prof_dir, domain_filter=gsv.is_google_domain)
-    gsum = gsv.summarize_google_cookies(cookies)
     db = _chrome_cookie_db(prof_dir)
     sf = prof_dir / "storage_state.json"
     mtime = 0
@@ -328,23 +326,54 @@ def _inspect_chrome_google_cookies(prof_dir: Path) -> dict[str, Any]:
         mtime = max(mtime, int(db.stat().st_mtime))
     if sf.is_file():
         mtime = max(mtime, int(sf.stat().st_mtime))
-    auth_hits = gsum["auth_names"] or list(info.get("google_auth_names") or [])
-    valid = bool(gsum["valid_auth"] or info.get("google_any_sid") or info.get("storage_state_valid"))
+    auth_hits = list(info.get("google_auth_names") or [])
+    valid = bool(info.get("google_any_sid") or info.get("storage_state_valid"))
     return {
         "has_cookies": valid,
-        "has_root_sid": bool(gsum["has_root_sid"] or info.get("google_root_sid")),
+        "has_root_sid": bool(info.get("google_root_sid")),
         "auth_hits": auth_hits,
-        "count": max(gsum["total"], int(info.get("google_total") or 0)),
+        "count": int(info.get("google_total") or 0),
         "mtime": mtime,
         "db_path": str(db) if db is not None else "",
-        "cookie_expires_at": int(gsum["max_exp"] or info.get("max_google_exp") or 0),
+        "cookie_expires_at": int(info.get("max_google_exp") or 0),
         "prefixes": list(info.get("prefixes") or []),
     }
 
 
-def _inspect_storage_state_google_cookies(json_path: Path) -> dict[str, Any]:
-    if not json_path.is_file():
+_STORAGE_STATE_META_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+_STORAGE_STATE_META_LOCK = threading.Lock()
+
+
+def _inspect_storage_state_google_cookies(json_path: Path, *, include_cookies: bool = True) -> dict[str, Any]:
+    try:
+        st = json_path.stat()
+    except OSError:
         return {"has_cookies": False, "has_root_sid": False, "auth_hits": [], "count": 0, "mtime": 0, "json_path": "", "google_cookies": [], "cookie_expires_at": 0}
+    if not include_cookies:
+        mkey = (str(json_path), int(st.st_mtime_ns), int(st.st_size))
+        with _STORAGE_STATE_META_LOCK:
+            cached = _STORAGE_STATE_META_CACHE.get(mkey)
+        if cached is not None:
+            return cached
+        rows = gsv._read_storage_state_google_rows(json_path)
+        if rows is not None:
+            gsum = gsv._eval_google_rows_summary(rows, time.time())
+            meta = {
+                "has_cookies": bool(gsum["valid_auth"]),
+                "has_root_sid": bool(gsum["has_root_sid"]),
+                "auth_hits": gsum["auth_names"],
+                "count": int(gsum["total"]),
+                "mtime": int(st.st_mtime),
+                "json_path": str(json_path),
+                "google_cookies": [],
+                "cookie_expires_at": int(gsum["max_exp"] or 0),
+            }
+            with _STORAGE_STATE_META_LOCK:
+                if len(_STORAGE_STATE_META_CACHE) >= 2048:
+                    for _k in list(_STORAGE_STATE_META_CACHE.keys())[:512]:
+                        _STORAGE_STATE_META_CACHE.pop(_k, None)
+                _STORAGE_STATE_META_CACHE[mkey] = meta
+            return meta
     doc = pools.load_json(json_path, {})
     cookies_raw = doc.get("cookies") if isinstance(doc, dict) else (doc if isinstance(doc, list) else [])
     if not isinstance(cookies_raw, list):
@@ -359,9 +388,9 @@ def _inspect_storage_state_google_cookies(json_path: Path) -> dict[str, Any]:
         "has_root_sid": bool(gsum["has_root_sid"]),
         "auth_hits": gsum["auth_names"],
         "count": len(google_cookies),
-        "mtime": int(json_path.stat().st_mtime),
+        "mtime": int(st.st_mtime),
         "json_path": str(json_path),
-        "google_cookies": google_cookies,
+        "google_cookies": google_cookies if include_cookies else [],
         "cookie_expires_at": int(gsum["max_exp"] or 0),
     }
 
@@ -525,6 +554,7 @@ def _discover_google_cookie_sources(
     *,
     extra_profiles: dict[str, Path] | None = None,
     web_email_map: dict[str, list[tuple[str, str]]] | None = None,
+    include_cookies: bool = True,
 ) -> list[dict[str, Any]]:
     """Find all usable Google auth cookie sources (profiles & Playwright storage_states) for a Gmail record."""
     canon = rec["canonical_email"]
@@ -567,7 +597,7 @@ def _discover_google_cookie_sources(
         if not jpath.is_file() or sp in seen_paths:
             return
         seen_paths.add(sp)
-        info = _inspect_storage_state_google_cookies(jpath)
+        info = _inspect_storage_state_google_cookies(jpath, include_cookies=include_cookies)
         if info["has_cookies"]:
             candidates.append({
                 "kind": "storage_state",
@@ -742,9 +772,22 @@ def _collect_email_records(root: Path) -> tuple[dict[str, dict[str, Any]], dict[
             rec["raw_emails"].append(raw_em)
         return rec
 
-    # 1. Aggregate all 8 official account pools
+    # 1. Aggregate all official account pools (lite mode skips docker inspect / 7d log scan / action alerts)
+    apps_snap = None
+    try:
+        apps_snap = pools._cached_inspect_all_local_apps()
+    except Exception:
+        apps_snap = {}
     for pool_name in pools.POOL_ORDER:
-        detail = pools.read_pool_detail(root, pool_name, probe=False, include_seal=False)
+        detail = pools.read_pool_detail(
+            root,
+            pool_name,
+            probe=False,
+            include_seal=False,
+            include_bindings=False,
+            lite=True,
+            apps_snap=apps_snap,
+        )
         pool_label = str(detail.get("label") or pool_name)
         for acct in detail.get("accounts") or []:
             raw_em = str(acct.get("email") or "").strip()
@@ -843,6 +886,7 @@ def _synthesize_gmail_session_status(
         rec,
         extra_profiles=gmail_profiles,
         web_email_map=web_email_map,
+        include_cookies=False,
     )
     persisted_dir = _gmail_profile_dir(root, slug)
     persisted_info = _inspect_chrome_google_cookies(persisted_dir) if persisted_dir.is_dir() else {
@@ -922,6 +966,8 @@ def _synthesize_gmail_session_status(
         "has_seed_source": bool(sources),
         "can_auto_login": bool(has_pw),
         "has_totp": has_totp,
+        "totp_mismatch": bool(stored.get("totp_mismatch")),
+        "totp_mismatch_reason": str(stored.get("totp_mismatch_reason") or ""),
         "needs_manual": eff_status in ("needs_manual_login", "logged_out", "error") and not sources and not has_pw,
         "last_verified_at": int(stored.get("last_verified_at") or 0),
         "last_keepalive_at": int(stored.get("last_keepalive_at") or 0),
@@ -1211,6 +1257,42 @@ def list_email_directory(
     }
 
 
+def list_email_totps(
+    root: Path,
+    *,
+    now: float | None = None,
+) -> dict[str, Any]:
+    """Return lightweight live 2FA TOTP codes only (avoids re-fetching full 1.5MB email directory)."""
+    cur_ts = time.time() if now is None else float(now)
+    cred_idx = pools._load_credentials_index(root)
+    by_email = cred_idx.get("by_email") or {}
+    totps: dict[str, dict[str, Any]] = {}
+    for canon, cred in by_email.items():
+        if not isinstance(cred, dict) or "@" not in str(canon):
+            continue
+        totp_sec = str(cred.get("totp_secret") or "").strip()
+        totp_old_sec = str(cred.get("totp_secret_old") or "").strip()
+        if not totp_sec and not totp_old_sec:
+            continue
+        totp_info = pools.compute_totp(totp_sec, now=cur_ts) if totp_sec else {
+            "available": False, "code": "", "remaining_sec": 0, "period": 30
+        }
+        totp_old_info = pools.compute_totp(totp_old_sec, now=cur_ts) if totp_old_sec else None
+        if not totp_info.get("available") and not (totp_old_info and totp_old_info.get("available")):
+            continue
+        totps[str(canon)] = {
+            "has_totp": bool(totp_info.get("available")),
+            "totp": totp_info,
+            "has_totp_old": bool(totp_old_info and totp_old_info.get("available")),
+            "totp_old": totp_old_info if (totp_old_info and totp_old_info.get("available")) else None,
+        }
+    return {
+        "ok": True,
+        "generated_at": int(cur_ts),
+        "totps": totps,
+    }
+
+
 def _resolve_email_record(root: Path, email_addr: str) -> tuple[str, dict[str, Any], dict[str, Any]]:
     raw = str(email_addr or "").strip()
     if not raw or "@" not in raw:
@@ -1365,6 +1447,12 @@ def save_email_credentials(root: Path, payload: dict[str, Any]) -> dict[str, Any
             updated["totp_secret"] = tval
             if "totp_secret" in clear_list:
                 clear_list.remove("totp_secret")
+            try:
+                sess_map = _load_gmail_sessions(root)
+                if isinstance(sess_map.get(canon), dict) and sess_map[canon].get("totp_mismatch"):
+                    _save_gmail_session_record(root, canon, {"totp_mismatch": False, "totp_mismatch_reason": ""})
+            except Exception:
+                pass
 
     if "imap_port" in payload and str(payload.get("imap_port") or "").strip():
         try:
@@ -1901,7 +1989,9 @@ def _gmail_launch_kwargs(
         "--disable-quic",
         "--disable-features=BoundSessionCredentials",
     ]
-    is_rec_disp = (not headless and str((env or {}).get("DISPLAY") or "").strip() == ":98")
+    _env_disp = str((env or {}).get("DISPLAY") or "").strip()
+    _env_dnum = int(_env_disp[1:].split(".", 1)[0]) if (_env_disp.startswith(":") and _env_disp[1:].split(".", 1)[0].isdigit()) else -1
+    is_rec_disp = (not headless and (_env_disp == ":98" or 220 <= _env_dnum <= 239))
     if headless:
         args.insert(0, "--headless=new")
     elif is_rec_disp:
@@ -2882,6 +2972,8 @@ def _gmail_perform_page_login(
                 st["totp_attempts"] = totp_attempts
                 if log_fn:
                     log_fn("检测到 Google 2FA 验证，提交用户提供的 6 位动态码...")
+                st["last_used_totp_code"] = otc_clean
+                st["last_used_totp_code"] = otc_clean
                 totp_in.click()
                 totp_in.fill("")
                 totp_in.type(otc_clean, delay=30)
@@ -2897,13 +2989,21 @@ def _gmail_perform_page_login(
                 totp_res = pools.compute_totp(eff_totp)
                 if totp_res.get("available"):
                     rem_s = totp_res.get("remaining_sec")
-                    if isinstance(rem_s, (int, float)) and 0 <= rem_s < 5:
+                    last_used_code = str(st.get("last_used_totp_code") or "")
+                    if isinstance(rem_s, (int, float)) and (
+                        (0 <= rem_s < 5)
+                        or (last_used_code and totp_res.get("code") == last_used_code and 0 <= rem_s <= 30)
+                    ):
                         if log_fn:
-                            log_fn(f"当前 2FA 码仅剩 {int(rem_s)}s，等待下一周期以防边界失效...")
+                            if last_used_code and totp_res.get("code") == last_used_code:
+                                log_fn(f"当前 30s 周期 2FA 码刚被使用，等待 {int(rem_s) + 1}s 刷新下一周期以防 Google 防重放拒绝...")
+                            else:
+                                log_fn(f"当前 2FA 码仅剩 {int(rem_s)}s，等待下一周期以防边界失效...")
                         page.wait_for_timeout((int(rem_s) + 2) * 1000)
                         totp_res = pools.compute_totp(eff_totp)
                     method_used = "auto_password_totp"
                     st["method_used"] = method_used
+                    st["last_used_totp_code"] = str(totp_res.get("code") or "")
                     totp_attempts += 1
                     st["totp_attempts"] = totp_attempts
                     if log_fn:
@@ -3390,45 +3490,25 @@ def _fetch_via_gmail_web(
             xvfb_proc = None
             env_map = None
             is_headless = not use_headful_xvfb
-            if use_headful_xvfb:
-                if handoff_cb is not None:
-                    try:
-                        pools.ensure_recovery_display()
-                    except Exception:
-                        pass
-                disp, xvfb_proc = _acquire_virtual_display(
-                    slug or "gmail",
-                    allow_shared_recovery=(handoff_cb is not None),
-                )
-                if disp:
-                    env_map = dict(os.environ)
-                    env_map["DISPLAY"] = disp
-                    if disp == ":98":
-                        env_map.pop("XAUTHORITY", None)
-                    env_map["NO_PROXY"] = "127.0.0.1,localhost"
-                    env_map["no_proxy"] = "127.0.0.1,localhost"
-                    is_headless = False
-                else:
-                    is_headless = True
-
             x98_cm = None
             x98_ctx = None
             preempt_ev = None
-            if use_headful_xvfb and disp == ":98" and handoff_cb is not None:
+            handoff_tgt = "recovery"
+            if use_headful_xvfb and handoff_cb is not None:
                 def _notify_x98_queued() -> None:
                     if log_fn:
                         if requeued:
-                            log_fn("⏳ 已让出 :98 给插队任务，当前账号正在重新排队等待...")
+                            log_fn("⏳ 已让出虚拟桌面给插队任务，当前账号正在重新排队等待...")
                         else:
-                            log_fn("⏳ 另一账号正在 :98 等待人工点击，当前账号已自动排队，完成后将立即弹出画面...")
+                            log_fn("⏳ 正在排队等待空闲虚拟桌面（或同账号锁释放），完成后将立即弹出画面...")
                     try:
                         handoff_cb({
                             "waiting_human": True,
                             "handoff_phase": "queued",
                             "target": "recovery",
-                            "display": ":98",
+                            "display": "",
                             "email": eff_canon,
-                            "reason": "⏳ 另一账号正在 :98 等待人工点击，本账号已排队，完成后将自动弹出操作画面...",
+                            "reason": "⏳ 正在排队等待空闲独立虚拟桌面或同账号释放，完成后将自动弹出操作画面...",
                             "has_password": bool(password or password_alt),
                             "has_totp": bool(totp_secret or totp_secret_old),
                         })
@@ -3448,11 +3528,47 @@ def _fetch_via_gmail_web(
                     on_cancel=on_cancel,
                     requeued=requeued,
                     isolate_x98=(root is not None and not str(root).startswith(tempfile.gettempdir())),
+                    resource_key=str(profile_dir.resolve()),
                 )
                 x98_ctx = x98_cm.__enter__()
                 preempt_ev = getattr(x98_ctx, "preempt_event", None)
+                disp = str(getattr(x98_ctx, "display", "") or ":98")
+                handoff_tgt = str(getattr(x98_ctx, "target", "") or ("recovery" if disp == ":98" else "display0"))
+                if disp == ":98":
+                    try:
+                        pools.ensure_recovery_display()
+                    except Exception:
+                        pass
+                env_map = dict(os.environ)
+                env_map["DISPLAY"] = disp
+                env_map["AIGROUPCHAT_HANDOFF_TARGET"] = handoff_tgt
+                if disp != ":0":
+                    env_map.pop("XAUTHORITY", None)
+                env_map["NO_PROXY"] = "127.0.0.1,localhost"
+                env_map["no_proxy"] = "127.0.0.1,localhost"
+                is_headless = False
+            elif use_headful_xvfb:
+                disp, xvfb_proc = _acquire_virtual_display(
+                    slug or "gmail",
+                    allow_shared_recovery=False,
+                )
+                if disp:
+                    env_map = dict(os.environ)
+                    env_map["DISPLAY"] = disp
+                    if disp != ":0":
+                        env_map.pop("XAUTHORITY", None)
+                    env_map["NO_PROXY"] = "127.0.0.1,localhost"
+                    env_map["no_proxy"] = "127.0.0.1,localhost"
+                    is_headless = False
+                else:
+                    is_headless = True
 
             def _emit_handoff(payload_h: dict[str, Any]) -> None:
+                if isinstance(payload_h, dict):
+                    payload_h = dict(payload_h)
+                    if x98_ctx is not None and payload_h.get("waiting_human"):
+                        payload_h["target"] = handoff_tgt
+                        payload_h["display"] = disp or ":98"
                 if x98_ctx is not None and isinstance(payload_h, dict):
                     x98_ctx.update(
                         handoff_phase=str(payload_h.get("handoff_phase") or ""),
@@ -3463,12 +3579,12 @@ def _fetch_via_gmail_web(
                     handoff_cb(payload_h)
 
             def _raise_x98_window_early() -> None:
-                if disp != ":98":
+                if not disp or disp == ":0":
                     return
                 try:
                     _xd = shutil.which("xdotool")
                     if _xd:
-                        _xenv = dict(os.environ, DISPLAY=":98")
+                        _xenv = dict(os.environ, DISPLAY=disp)
                         _xenv.pop("XAUTHORITY", None)
                         _cp_w = subprocess.run([_xd, "search", "--onlyvisible", "--class", "chrome"], env=_xenv, capture_output=True, text=True, timeout=2.0)
                         for _wid in (_cp_w.stdout or "").strip().splitlines()[-1:]:
@@ -3478,15 +3594,15 @@ def _fetch_via_gmail_web(
                 except Exception:
                     pass
 
-            if use_headful_xvfb and disp == ":98" and handoff_cb is not None:
+            if use_headful_xvfb and disp and disp != ":0" and handoff_cb is not None:
                 with contextlib.suppress(Exception):
                     _emit_handoff({
                         "waiting_human": True,
                         "handoff_phase": "launching",
-                        "target": "recovery",
-                        "display": ":98",
+                        "target": handoff_tgt,
+                        "display": disp,
                         "email": eff_canon,
-                        "reason": f"正在远程桌面 (:98) 启动 Chrome 打开 {eff_canon} ({active_proxy_url or '直连'})，自动执行登录与固化...",
+                        "reason": f"正在独立虚拟桌面 ({disp}) 启动 Chrome 打开 {eff_canon} ({active_proxy_url or '直连'})，自动执行登录与固化...",
                         "url": target_url[:180],
                         "has_password": bool(password or password_alt),
                         "has_totp": bool(totp_secret or totp_secret_old),
@@ -3500,7 +3616,7 @@ def _fetch_via_gmail_web(
                     page = ctx.pages[0] if ctx.pages else ctx.new_page()
                     page.add_init_script("Object.defineProperty(navigator,'webdriver',{get:()=>undefined});window.chrome=window.chrome||{runtime:{}};")
                     page.set_default_timeout(25000)
-                    if use_headful_xvfb and disp == ":98" and handoff_cb is not None:
+                    if use_headful_xvfb and disp and disp != ":0" and handoff_cb is not None:
                         _raise_x98_window_early()
                     try:
                         if read_legacy_thread_id:
@@ -3647,12 +3763,12 @@ def _fetch_via_gmail_web(
                                 return f"请按下方画面提示完成最后一步 ({err_txt[:60]})" 
 
                             def _raise_x98_chrome() -> None:
-                                if disp != ":98":
+                                if not disp or disp == ":0":
                                     return
                                 try:
                                     _xd = shutil.which("xdotool")
                                     if _xd:
-                                        _xenv = dict(os.environ, DISPLAY=":98")
+                                        _xenv = dict(os.environ, DISPLAY=disp)
                                         _xenv.pop("XAUTHORITY", None)
                                         _cp_w = subprocess.run([_xd, "search", "--onlyvisible", "--class", "chrome"], env=_xenv, capture_output=True, text=True, timeout=2.0)
                                         for _wid in (_cp_w.stdout or "").strip().splitlines()[-1:]:
@@ -3686,7 +3802,7 @@ def _fetch_via_gmail_web(
                                 _emit_handoff({
                                     "waiting_human": True,
                                     "handoff_phase": "waiting_human",
-                                    "target": "recovery" if disp == ":98" else "display0",
+                                    "target": handoff_tgt,
                                     "display": disp or ":98",
                                     "email": eff_canon,
                                     "reason": friendly_rs,
@@ -3778,7 +3894,7 @@ def _fetch_via_gmail_web(
                                                 _emit_handoff({
                                                     "waiting_human": True,
                                                     "handoff_phase": "resuming",
-                                                    "target": "recovery" if disp == ":98" else "display0",
+                                                    "target": handoff_tgt,
                                                     "display": disp or ":98",
                                                     "email": eff_canon,
                                                     "reason": "✅ 检测到人机验证已通过，正在自动填写已保存密码 / 2FA 并登录，请稍候...",
@@ -3818,7 +3934,7 @@ def _fetch_via_gmail_web(
                                                     _emit_handoff({
                                                         "waiting_human": True,
                                                         "handoff_phase": "waiting_human",
-                                                        "target": "recovery" if disp == ":98" else "display0",
+                                                        "target": handoff_tgt,
                                                         "display": disp or ":98",
                                                         "email": eff_canon,
                                                         "reason": friendly_rs,
@@ -3839,7 +3955,7 @@ def _fetch_via_gmail_web(
                                     _emit_handoff({
                                         "waiting_human": True,
                                         "handoff_phase": "saving",
-                                        "target": "recovery" if disp == ":98" else "display0",
+                                        "target": handoff_tgt,
                                         "display": disp or ":98",
                                         "email": eff_canon,
                                         "reason": "✅ 已进入 Gmail 收件箱，正在写入永久固化并同步 4 池，请稍候...",
@@ -4320,6 +4436,60 @@ def _execute_email_code_fetch(
                 _append_job_log(job, f"通道 [{m_id}] 失败: {err_txt}")
 
     raise RuntimeError(" | ".join(errors) if errors else "未获取到邮件或验证码")
+
+
+def fetch_email_codes_sync(
+    root: Path,
+    email_addr: str,
+    *,
+    method: str = "auto",
+    keyword: str = "",
+    folder: str = "inbox",
+    limit: int = 15,
+    exclude: set[str] | None = None,
+    max_wait_sec: float = 0.0,
+) -> dict[str, Any]:
+    """Synchronously fetch latest verification codes for an email in email_directory."""
+    _ = max_wait_sec
+    canon, rec, env_meta = _resolve_email_record(root, email_addr)
+    return _execute_email_code_fetch(
+        root,
+        canon,
+        rec,
+        env_meta,
+        method=method,
+        keyword=keyword,
+        folder=folder,
+        limit=limit,
+        exclude=exclude,
+    )
+
+
+def fetch_email_codes_sync(
+    root: Path,
+    email_addr: str,
+    *,
+    method: str = "auto",
+    keyword: str = "",
+    folder: str = "inbox",
+    limit: int = 15,
+    exclude: set[str] | None = None,
+    max_wait_sec: float = 0.0,
+) -> dict[str, Any]:
+    """Synchronously fetch latest verification codes for an email in email_directory."""
+    _ = max_wait_sec
+    canon, rec, env_meta = _resolve_email_record(root, email_addr)
+    return _execute_email_code_fetch(
+        root,
+        canon,
+        rec,
+        env_meta,
+        method=method,
+        keyword=keyword,
+        folder=folder,
+        limit=limit,
+        exclude=exclude,
+    )
 
 
 def start_email_code_job(root: Path, payload: dict[str, Any]) -> dict[str, Any]:

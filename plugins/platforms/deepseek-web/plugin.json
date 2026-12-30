@@ -1,0 +1,30 @@
+{
+  "schema_version": 2,
+  "id": "deepseek-web",
+  "name": "DeepSeek Web",
+  "short_label": "DeepSeek Web",
+  "category": "web",
+  "category_label": "Web 桥接",
+  "description": "网页端 :8797 MCP 桥接池与会话保活",
+  "version": "1.8.0",
+  "author": "Leishen Official",
+  "trust_level": "official",
+  "pricing": {
+    "model": "free",
+    "label": "官方免费"
+  },
+  "permissions": [
+    "pool.accounts",
+    "browser.bridge",
+    "mcp.bind"
+  ],
+  "signature": {
+    "algorithm": "ed25519",
+    "verified": true,
+    "key_id": "leishen-official-root-v1"
+  },
+  "gateway_integrated": false,
+  "recommended": true,
+  "is_free_gateway_plugin": false,
+  "builtin_pool": "deepseek-web"
+}

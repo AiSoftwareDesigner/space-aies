@@ -420,7 +420,7 @@ def run_server_oauth(
                         if not handoff_emitted:
                             handoff_emitted = True
                             print(
-                                f"[HANDOFF_REQUIRED] target=recovery display={disp} "
+                                f"[HANDOFF_REQUIRED] target={os.environ.get('AIGROUPCHAT_HANDOFF_TARGET') or 'recovery'} display={disp} "
                                 f"reason=[{p_code}] 已在远程桌面 :98 打开验证/申诉页，请完成后点「我已完成」",
                                 flush=True,
                             )
@@ -507,7 +507,7 @@ def run_server_oauth(
                         break
                     if not handoff_emitted:
                         handoff_emitted = True
-                        print(f"[HANDOFF_REQUIRED] target=recovery display={disp} reason={banner}", flush=True)
+                        print(f"[HANDOFF_REQUIRED] target={os.environ.get('AIGROUPCHAT_HANDOFF_TARGET') or 'recovery'} display={disp} reason={banner}", flush=True)
                     time.sleep(1.2)
                     continue
 
@@ -589,7 +589,7 @@ def run_server_oauth(
                     break
                 if headful and stalled >= 10 and not handoff_emitted:
                     handoff_emitted = True
-                    print(f"[HANDOFF_REQUIRED] target=recovery display={disp} reason=请在远程桌面 :98 完成 Google OAuth 确认", flush=True)
+                    print(f"[HANDOFF_REQUIRED] target={os.environ.get('AIGROUPCHAT_HANDOFF_TARGET') or 'recovery'} display={disp} reason=请在远程桌面 {disp} 完成 Google OAuth 确认", flush=True)
 
                 time.sleep(1.2)
     finally:

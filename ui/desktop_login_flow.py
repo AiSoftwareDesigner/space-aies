@@ -3992,9 +3992,15 @@ def start_login_flow(
     _start_janitor_if_needed(root, pools_mod)
     fid = f"flow-{platform}-{slot}-{uuid.uuid4().hex[:6]}"
     target_url = str(body.get("url") or "").strip() or str(adapter["target_url"])
-    target = str(body.get("target") or "recovery").strip().lower()
-    if target not in ("recovery", "display0"):
-        target = "recovery"
+    raw_target = str(body.get("target") or "recovery").strip()
+    if raw_target.lower().startswith("vdesk:"):
+        target = pools_mod._normalize_remote_target(raw_target)
+        _leased_disp, _ = pools_mod._resolve_x11_target_display(target, require_active_lease=True)
+    else:
+        target = raw_target.lower()
+        if target not in ("recovery", "display0"):
+            target = "recovery"
+        _leased_disp = pools_mod.RECOVERY_DISPLAY if target == "recovery" else ":0"
     idle_timeout_sec = max(60, min(int(body.get("idle_timeout_sec") or DEFAULT_IDLE_TIMEOUT_SEC), 3600))
 
     prof_dir = _resolve_profile_dir(root, pool, slot, email)
@@ -4044,7 +4050,7 @@ def start_login_flow(
         "gmail_warmup_url": gmail_warmup_url,
         "phase_label": ("Tab 1: 校验 Gmail 登录态" if warm_gmail else ""),
         "target": target,
-        "display": pools_mod.RECOVERY_DISPLAY if target == "recovery" else ":0",
+        "display": _leased_disp,
         "state": "starting_desktop",
         "step_index": 1,
         "human_reason_code": "",
@@ -4088,7 +4094,7 @@ def start_login_flow(
                 _FLOWS.pop(dk, None)
 
     try:
-        _append_flow_log(flow, f"步骤 1/5: 加锁 Profile ({prof_dir.name}) 并确保远程桌面 :98 就绪")
+        _append_flow_log(flow, f"步骤 1/5: 加锁 Profile ({prof_dir.name}) 并确保远程桌面 {_leased_disp} 就绪")
         port, proxy_url = resolve_slot_proxy(root, pool, slot, email, exclude_flow_id=fid, platform=platform)
         flow["proxy_url"] = proxy_url
         if proxy_url:

@@ -340,7 +340,7 @@ def _run_gmail_browser_oauth(
             g_clicked = False
             g_state: dict[str, Any] = {"sent_ts": time.time()}
             disp_v = str(env.get("DISPLAY") or ":0").strip() or ":0"
-            tgt_v = "recovery" if disp_v == ":98" else "display0"
+            tgt_v = str(os.environ.get("AIGROUPCHAT_HANDOFF_TARGET") or ("recovery" if disp_v == ":98" else "display0"))
             announced = False
 
             while time.time() < deadline:

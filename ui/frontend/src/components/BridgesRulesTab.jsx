@@ -13,18 +13,49 @@ import { ActionBtn, StatusBadge } from './UiPrimitives';
 import GatewayGraph from './GatewayGraph';
 import DshBasePanel from './DshBasePanel';
 
-export function BridgesTab({ bridges, overviewError = '', loadingOverview = false, pools, onRefresh, notify }) {
+export function BridgesTab({ bridges: bridgesProp, overviewError = '', loadingOverview = false, pools, onRefresh, notify }) {
   const [sortMode, setSortMode] = useState({ chatgpt: 'group', gemini: 'group', deepseek: 'group', google: 'group' });
   const [bindForm, setBindForm] = useState({ provider: '', channel: '', account: '', conv_url: '', isRebind: false });
   const [savingBind, setSavingBind] = useState(false);
+  const [localBridges, setLocalBridges] = useState(null);
+  const [localLoading, setLocalLoading] = useState(false);
+  const [localError, setLocalError] = useState('');
+
+  const fetchBridges = async (force = false) => {
+    setLocalLoading(true);
+    try {
+      const qs = force ? '?force=1' : '';
+      const data = await apiFetch(`/api/bridges${qs}`, { timeoutMs: 30000 });
+      setLocalBridges(data);
+      setLocalError('');
+    } catch (err) {
+      setLocalError(err?.message || '加载失败');
+    } finally {
+      setLocalLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (!bridgesProp && !localBridges && !localLoading) {
+      fetchBridges(false);
+    }
+  }, [bridgesProp]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const bridges = bridgesProp || localBridges;
+  const effError = localError || overviewError;
+  const effLoading = localLoading || loadingOverview;
+  const handleRefresh = () => {
+    fetchBridges(true);
+    onRefresh?.();
+  };
 
   if (!bridges) {
     return (
       <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-slate-800 bg-[#0e1422] p-4 text-xs">
-        <span className={overviewError ? 'text-rose-300' : 'text-slate-300'}>
-          {overviewError ? `MCP 与 DSH 底座加载失败: ${overviewError}` : '正在加载 MCP 与 DSH 底座状态...'}
+        <span className={effError ? 'text-rose-300' : 'text-slate-300'}>
+          {effError ? `MCP 与 DSH 底座加载失败: ${effError}` : '正在按需加载 MCP 与 DSH 底座状态...'}
         </span>
-        <ActionBtn variant="primary" loading={loadingOverview} onClick={onRefresh}>刷新</ActionBtn>
+        <ActionBtn variant="primary" loading={effLoading} onClick={handleRefresh}>刷新</ActionBtn>
       </div>
     );
   }

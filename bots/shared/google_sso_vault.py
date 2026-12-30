@@ -325,7 +325,7 @@ def get_email_authuser(root: Path, email: str) -> int:
         fp = vault_account_dir(root, canon) / fn
         if fp.is_file():
             try:
-                doc = json.loads(fp.read_text(encoding="utf-8"))
+                doc = _read_json_cached(fp)
                 if isinstance(doc, dict) and "authuser" in doc and doc.get("authuser") is not None:
                     return max(0, int(doc.get("authuser") or 0))
             except Exception:
@@ -561,7 +561,125 @@ def sanitize_playwright_cookies(
 _CHROMIUM_KEYS_LOCK = threading.Lock()
 _CHROMIUM_KEYS_CACHE: dict[bool, tuple[float, list[bytes]]] = {}
 _SQLITE_COOKIE_CACHE: dict[tuple[Any, ...], tuple[float, dict[str, Any], list[dict[str, Any]]]] = {}
-_PEEK_SUMMARY_CACHE: dict[tuple[Any, ...], tuple[float, int, list[tuple[Any, ...]]]] = {}
+_PEEK_SUMMARY_CACHE: dict[tuple[Any, ...], tuple[float, int, tuple[str, ...], list[tuple[bool, str, bool, int]]]] = {}
+_JSON_FILE_CACHE: dict[tuple[str, int, int], Any] = {}
+_STORAGE_GOOGLE_ROWS_CACHE: dict[tuple[str, int, int], list[tuple[str, str, int]]] = {}
+_STORAGE_SID_FP_CACHE: dict[tuple[str, int, int], str] = {}
+_MTIME_CACHE_TTL = 600.0
+_CACHE_MAX_ENTRIES = 2048
+_CACHE_EVICT_BATCH = 512
+
+
+def _evict_oldest_locked(cache: dict[Any, Any], max_entries: int = _CACHE_MAX_ENTRIES, batch: int = _CACHE_EVICT_BATCH) -> None:
+    if len(cache) >= max_entries:
+        for _k in list(cache.keys())[:batch]:
+            cache.pop(_k, None)
+
+
+def _read_json_cached(path: Path) -> Any:
+    """Thread-safe mtime_ns+size-keyed JSON loader. Callers must not mutate the returned object in place."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    key = (str(path), int(st.st_mtime_ns), int(st.st_size))
+    with _CHROMIUM_KEYS_LOCK:
+        if key in _JSON_FILE_CACHE:
+            return _JSON_FILE_CACHE[key]
+    try:
+        data = json.loads(path.read_text(encoding="utf-8", errors="ignore"))
+    except Exception:
+        return None
+    with _CHROMIUM_KEYS_LOCK:
+        _evict_oldest_locked(_JSON_FILE_CACHE)
+        _JSON_FILE_CACHE[key] = data
+    return data
+
+
+def _read_storage_state_google_rows(sf: Path) -> list[tuple[str, str, int]] | None:
+    """Return cached lightweight `(host, name, unix_exp)` tuples for non-empty Google cookies in a JSON state file."""
+    try:
+        st = sf.stat()
+    except OSError:
+        return None
+    key = (str(sf), int(st.st_mtime_ns), int(st.st_size))
+    with _CHROMIUM_KEYS_LOCK:
+        cached = _STORAGE_GOOGLE_ROWS_CACHE.get(key)
+        if cached is not None:
+            return cached
+    sdoc = _read_json_cached(sf)
+    if not isinstance(sdoc, dict):
+        return None
+    raw_cookies = sdoc.get("cookies")
+    if not isinstance(raw_cookies, list):
+        raw_cookies = []
+    rows: list[tuple[str, str, int]] = []
+    for c in raw_cookies:
+        if not isinstance(c, dict):
+            continue
+        val = str(c.get("value") or "")
+        if not val:
+            continue
+        dom = str(c.get("domain") or "")
+        if not is_google_domain(dom):
+            continue
+        nm = str(c.get("name") or "")
+        raw_exp = c.get("expires")
+        if raw_exp is None:
+            raw_exp = c.get("expirationDate")
+        try:
+            exp_i = int(float(raw_exp)) if raw_exp not in (None, "") else -1
+        except (TypeError, ValueError):
+            exp_i = -1
+        rows.append((dom, nm, exp_i))
+    sid_fp = compute_sid_fingerprint(raw_cookies)
+    with _CHROMIUM_KEYS_LOCK:
+        _evict_oldest_locked(_STORAGE_GOOGLE_ROWS_CACHE)
+        _evict_oldest_locked(_STORAGE_SID_FP_CACHE)
+        _STORAGE_GOOGLE_ROWS_CACHE[key] = rows
+        _STORAGE_SID_FP_CACHE[key] = sid_fp
+    return rows
+
+
+def _read_storage_state_sid_fingerprint(sf: Path) -> str:
+    try:
+        st = sf.stat()
+    except OSError:
+        return ""
+    key = (str(sf), int(st.st_mtime_ns), int(st.st_size))
+    with _CHROMIUM_KEYS_LOCK:
+        fp = _STORAGE_SID_FP_CACHE.get(key)
+        if fp is not None:
+            return fp
+    _read_storage_state_google_rows(sf)
+    with _CHROMIUM_KEYS_LOCK:
+        return _STORAGE_SID_FP_CACHE.get(key, "")
+
+
+def _eval_google_rows_summary(rows: list[tuple[str, str, int]], now_ts: float) -> dict[str, Any]:
+    now_i = int(now_ts)
+    root_names: set[str] = set()
+    any_names: set[str] = set()
+    max_exp = 0
+    total = 0
+    for dom, nm, exp_i in rows:
+        if exp_i > 0 and exp_i < now_i - 60:
+            continue
+        total += 1
+        if nm in GOOGLE_EXTENDED_AUTH_NAMES:
+            any_names.add(nm)
+        if nm in ("SID", "__Secure-1PSID"):
+            if dom.lstrip(".").lower() == "google.com":
+                root_names.add(nm)
+            if exp_i > max_exp:
+                max_exp = exp_i
+    return {
+        "total": total,
+        "auth_names": sorted(any_names),
+        "has_root_sid": bool(root_names),
+        "valid_auth": bool(root_names or ("SID" in any_names or "__Secure-1PSID" in any_names)),
+        "max_exp": max_exp,
+    }
 
 
 def _chromium_decrypt_keys(need_v11: bool = False) -> list[bytes]:
@@ -675,21 +793,28 @@ def inspect_chrome_cookies_summary(profile_dir: Path, now_ts: float | None = Non
         "has_storage_state": False,
         "storage_state_valid": False,
     }
+    st_sum: dict[str, Any] | None = None
     sf = profile_dir / "storage_state.json"
     if sf.is_file():
         out["has_storage_state"] = True
         try:
-            sdoc = json.loads(sf.read_text(encoding="utf-8"))
-            sc = sdoc.get("cookies") if isinstance(sdoc, dict) else []
-            st_sum = summarize_google_cookies(sc or [], now_ts=now)
-            out["storage_state_valid"] = st_sum["valid_auth"]
-            if st_sum["max_exp"] > out["max_google_exp"]:
-                out["max_google_exp"] = st_sum["max_exp"]
+            st_rows = _read_storage_state_google_rows(sf)
+            if st_rows is not None:
+                st_sum = _eval_google_rows_summary(st_rows, now)
+                out["storage_state_valid"] = st_sum["valid_auth"]
+                if st_sum["max_exp"] > out["max_google_exp"]:
+                    out["max_google_exp"] = st_sum["max_exp"]
         except Exception:
             pass
 
     db_path = _resolve_cookies_db_path(profile_dir)
     if not db_path:
+        if st_sum is not None:
+            out["google_total"] = st_sum["total"]
+            out["google_auth_names"] = st_sum["auth_names"]
+            out["google_root_sid"] = st_sum["has_root_sid"]
+            out["google_any_sid"] = st_sum["valid_auth"]
+            out["anon_only"] = bool(st_sum["total"] > 0 and not st_sum["valid_auth"] and not st_sum["auth_names"])
         return out
     out["has_db"] = True
     out["db_path"] = str(db_path)
@@ -712,14 +837,18 @@ def inspect_chrome_cookies_summary(profile_dir: Path, now_ts: float | None = Non
     if peek_key is not None:
         with _CHROMIUM_KEYS_LOCK:
             cand_pk = _PEEK_SUMMARY_CACHE.get(peek_key)
-            if cand_pk and (time.time() - cand_pk[0]) < 15.0:
+            if cand_pk and (time.time() - cand_pk[0]) < _MTIME_CACHE_TTL:
                 cached_peek = cand_pk
+            elif cand_pk:
+                _PEEK_SUMMARY_CACHE.pop(peek_key, None)
 
     if cached_peek is not None:
-        _, meta_v_cached, rows = cached_peek
+        _, meta_v_cached, prefixes_cached, google_rows = cached_peek
         out["meta_version"] = meta_v_cached
     else:
         meta_v_cached = 0
+        pfx_set: set[str] = set()
+        google_rows = []
         td = tempfile.mkdtemp(prefix="sso_peek_")
         try:
             for suf in ("", "-wal", "-shm"):
@@ -735,48 +864,64 @@ def inspect_chrome_cookies_summary(profile_dir: Path, now_ts: float | None = Non
                 except Exception:
                     pass
                 raw_rows = _select_cookies_rows(con)
-                # Store only prefix byte (3 bytes) rather than holding blobs in RAM
-                rows = [(r[0], r[1], bool(r[2]), (bytes(r[3][:3]) if isinstance(r[3], (bytes, bytearray)) else b""), r[5]) for r in raw_rows]
+                for r in raw_rows:
+                    enc_b = r[3]
+                    enc_has = False
+                    if isinstance(enc_b, (bytes, bytearray)) and len(enc_b) >= 3:
+                        pfx = bytes(enc_b[:3])
+                        enc_has = True
+                        if pfx in (b"v10", b"v11"):
+                            pfx_set.add(pfx.decode("ascii"))
+                    host_s = str(r[0] or "")
+                    if not is_google_domain(host_s):
+                        continue
+                    exp_raw = r[5]
+                    unix_exp = int(exp_raw / 1e6 - EPOCH_OFFSET) if exp_raw else -1
+                    google_rows.append((
+                        host_s.lstrip(".").lower() == "google.com",
+                        str(r[1] or ""),
+                        bool(r[2] or enc_has),
+                        unix_exp,
+                    ))
             finally:
                 con.close()
         except Exception:
             return out
         finally:
             shutil.rmtree(td, ignore_errors=True)
+        prefixes_cached = tuple(sorted(pfx_set))
         if peek_key is not None:
             with _CHROMIUM_KEYS_LOCK:
-                if len(_PEEK_SUMMARY_CACHE) > 512:
-                    _PEEK_SUMMARY_CACHE.clear()
-                _PEEK_SUMMARY_CACHE[peek_key] = (time.time(), meta_v_cached, rows)
+                _evict_oldest_locked(_PEEK_SUMMARY_CACHE)
+                _PEEK_SUMMARY_CACHE[peek_key] = (time.time(), meta_v_cached, prefixes_cached, google_rows)
 
-    prefixes: set[str] = set()
+    now_cutoff = int(now) - 60
+    prefixes: set[str] = set(prefixes_cached)
     auth_names: set[str] = set()
     root_sid = False
     any_sid = False
     g_total = 0
     max_exp = int(out["max_google_exp"] or 0)
-    for host, name, val, enc, exp in rows:
-        if isinstance(enc, (bytes, bytearray)) and len(enc) >= 3:
-            pfx = bytes(enc[:3])
-            if pfx in (b"v10", b"v11"):
-                prefixes.add(pfx.decode("ascii"))
-        if not is_google_domain(str(host or "")):
-            continue
-        unix_exp = int(exp / 1e6 - EPOCH_OFFSET) if exp else -1
-        if unix_exp > 0 and unix_exp < int(now) - 60:
+    for is_root_dom, nm, has_val, unix_exp in google_rows:
+        if unix_exp > 0 and unix_exp < now_cutoff:
             continue
         g_total += 1
-        nm = str(name or "")
         if nm in GOOGLE_EXTENDED_AUTH_NAMES:
             auth_names.add(nm)
-        if nm in ("SID", "__Secure-1PSID") and (val or enc):
+        if nm in ("SID", "__Secure-1PSID") and has_val:
             any_sid = True
-            h_low = str(host or "").lstrip(".").lower()
-            if h_low == "google.com":
+            if is_root_dom:
                 root_sid = True
             if unix_exp > max_exp:
                 max_exp = unix_exp
 
+    if st_sum is not None:
+        auth_names.update(st_sum["auth_names"])
+        root_sid = root_sid or bool(st_sum["has_root_sid"])
+        any_sid = any_sid or bool(st_sum["valid_auth"])
+        g_total = max(g_total, int(st_sum["total"]))
+        if int(st_sum["max_exp"]) > max_exp:
+            max_exp = int(st_sum["max_exp"])
     out["prefixes"] = sorted(prefixes)
     out["google_total"] = g_total
     out["google_auth_names"] = sorted(auth_names)
@@ -832,7 +977,7 @@ def extract_cookies_from_sqlite_db(
     if cache_key is not None:
         with _CHROMIUM_KEYS_LOCK:
             cand_entry = _SQLITE_COOKIE_CACHE.get(cache_key)
-            if cand_entry and (time.time() - cand_entry[0]) < 15.0:
+            if cand_entry and (time.time() - cand_entry[0]) < _MTIME_CACHE_TTL:
                 cached_entry = cand_entry
             elif cand_entry:
                 _SQLITE_COOKIE_CACHE.pop(cache_key, None)
@@ -925,8 +1070,7 @@ def extract_cookies_from_sqlite_db(
         }
         if cache_key is not None:
             with _CHROMIUM_KEYS_LOCK:
-                if len(_SQLITE_COOKIE_CACHE) > 512:
-                    _SQLITE_COOKIE_CACHE.clear()
+                _evict_oldest_locked(_SQLITE_COOKIE_CACHE)
                 _SQLITE_COOKIE_CACHE[cache_key] = (time.time(), base_stats, all_decoded)
 
     stats.update(base_stats)
@@ -1211,12 +1355,8 @@ def resolve_pinned_proxy(
         return {"proxy_port": 0, "proxy_url": "", "proxy_node": "", "source": "none"}
 
     pfile = pinned_proxy_path(root, canon)
-    existing: dict[str, Any] = {}
-    if pfile.is_file():
-        try:
-            existing = json.loads(pfile.read_text(encoding="utf-8"))
-        except Exception:
-            existing = {}
+    existing_raw = _read_json_cached(pfile)
+    existing: dict[str, Any] = dict(existing_raw) if isinstance(existing_raw, dict) else {}
 
     if preferred_port > 0:
         info = {
@@ -1867,12 +2007,21 @@ def _invalidate_sqlite_cookie_cache(profile_or_db: Path | None = None) -> None:
         if profile_or_db is None:
             _SQLITE_COOKIE_CACHE.clear()
             _PEEK_SUMMARY_CACHE.clear()
+            _JSON_FILE_CACHE.clear()
+            _STORAGE_GOOGLE_ROWS_CACHE.clear()
+            _STORAGE_SID_FP_CACHE.clear()
             return
         prefix = str(profile_or_db)
         for k in [k for k in _SQLITE_COOKIE_CACHE if str(k[0]).startswith(prefix)]:
             _SQLITE_COOKIE_CACHE.pop(k, None)
         for k in [k for k in _PEEK_SUMMARY_CACHE if str(k[0]).startswith(prefix)]:
             _PEEK_SUMMARY_CACHE.pop(k, None)
+        for k in [k for k in _JSON_FILE_CACHE if str(k[0]).startswith(prefix)]:
+            _JSON_FILE_CACHE.pop(k, None)
+        for k in [k for k in _STORAGE_GOOGLE_ROWS_CACHE if str(k[0]).startswith(prefix)]:
+            _STORAGE_GOOGLE_ROWS_CACHE.pop(k, None)
+        for k in [k for k in _STORAGE_SID_FP_CACHE if str(k[0]).startswith(prefix)]:
+            _STORAGE_SID_FP_CACHE.pop(k, None)
 
 
 def _write_v10_sqlite_fallback(profile_dir: Path, merged_cookies: list[dict[str, Any]]) -> bool:
@@ -3360,19 +3509,22 @@ def compute_seal_status(
 
     mp = master_state_path(root, canon)
     sm_p = seal_manifest_path(root, canon)
-    sm: dict[str, Any] = {}
-    if sm_p.is_file():
-        try:
-            sm = json.loads(sm_p.read_text(encoding="utf-8"))
-        except Exception:
-            sm = {}
+    sm_raw = _read_json_cached(sm_p)
+    sm: dict[str, Any] = sm_raw if isinstance(sm_raw, dict) else {}
 
     has_plaintext_state = mp.is_file()
-    cookies, _ = load_master_vault_cookies(root, canon, now_ts=now)
-    gsum = summarize_google_cookies(cookies, now_ts=now)
+    gsum: dict[str, Any] = {"total": 0, "auth_names": [], "has_root_sid": False, "valid_auth": False, "max_exp": 0}
+    sid_fp_val = ""
+    if has_plaintext_state:
+        mp_rows = _read_storage_state_google_rows(mp)
+        if mp_rows is not None:
+            gsum = _eval_google_rows_summary(mp_rows, now)
+            sid_fp_val = _read_storage_state_sid_fingerprint(mp)
 
     gdir = gmail_profile_dir(root, canon)
     prof_info = inspect_chrome_cookies_summary(gdir, now_ts=now) if gdir.is_dir() else {}
+    if not has_plaintext_state and not prof_info and gdir.is_dir():
+        prof_info = {}
 
     has_sqlite_db = bool(prof_info.get("db_found"))
     has_master_sid = bool(prof_info.get("google_any_sid")) if has_sqlite_db else bool(gsum["valid_auth"] or prof_info.get("storage_state_valid"))
@@ -3465,9 +3617,9 @@ def compute_seal_status(
         "dropped_at": int(ledger_rec.get("dropped_at") or 0),
         "drop_reason": str(ledger_rec.get("drop_reason") or ""),
         "drop_count_7d": int(ledger_rec.get("drop_count_7d") or 0),
-        "sid_fingerprint": compute_sid_fingerprint(cookies) or str(sm.get("sid_fingerprint") or ""),
+        "sid_fingerprint": sid_fp_val or str(sm.get("sid_fingerprint") or ""),
         "imported_sid_fingerprint": str(sm.get("imported_sid_fingerprint") or ""),
-        "session_isolation": classify_session_isolation(sm, compute_sid_fingerprint(cookies), g_rec),
+        "session_isolation": classify_session_isolation(sm, sid_fp_val, g_rec),
         "decoupled_at": int(sm.get("decoupled_at") or 0),
     }
 
@@ -3768,11 +3920,11 @@ def get_solidification_ledger_account(
     sm = seal_manifest if isinstance(seal_manifest, dict) else {}
     lp = solidification_ledger_path(root)
     entry: dict[str, Any] = {}
-    if lp.is_file():
-        with contextlib.suppress(Exception):
-            raw = json.loads(lp.read_text(encoding="utf-8", errors="ignore")) or {}
-            if isinstance(raw, dict) and isinstance(raw.get("accounts"), dict):
-                entry = dict(raw["accounts"].get(canon) or {})
+    raw = _read_json_cached(lp)
+    if isinstance(raw, dict) and isinstance(raw.get("accounts"), dict):
+        ent_raw = raw["accounts"].get(canon)
+        if isinstance(ent_raw, dict):
+            entry = dict(ent_raw)
 
     inferred_ts = _infer_historical_sealed_ts(root, canon, sm)
     last_sealed = max(int(entry.get("last_sealed_at") or 0), inferred_ts)

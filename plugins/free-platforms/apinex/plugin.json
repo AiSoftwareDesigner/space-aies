@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "id": "apinex",
+  "name": "APInex",
+  "short_label": "APInex",
+  "pool_label": "APInex",
+  "short_desc": "OpenAI 兼容免费网关，Google 登录领每日免费模型额度",
+  "route_badge": "OpenAI 兼容免费网关",
+  "category": "official_api",
+  "recommended": true,
+  "gateway_api_supported": true,
+  "has_desktop_app": false,
+  "web_only": false,
+  "scheduling_mode": "api",
+  "scheduling_badge": "API 直连调度 · 无独立 App",
+  "app_support_note": "支持 OpenAI 兼容 HTTP API 接入网关 (:8048 -> :8046)，拿到 Key 后可调度给 Codex / Claude Code / Cursor / VS Code 使用（平台本身无独立桌面 App）",
+  "web_only_warning": "",
+  "models_count": 11,
+  "gateway_prefix": "apinex_",
+  "tagline": "原生 OpenAI 兼容聚合网关：Google 一键登录自动签发 sk-apx-... 密钥，提供 free/* 免费 Gemini 4 / GPT-6 / DeepSeek 模型",
+  "daily_quota": "free/* 模型免费调用 + 每日签到领取额外额度",
+  "auth_mode": "api_key",
+  "auth_mode_label": "永久 API Key (sk-apx-...)（取票后自动剥离 Google Cookie）",
+  "urls": {
+    "home_url": "https://apinex.bond/overview",
+    "login_url": "https://apinex.bond/login",
+    "api_key_url": "https://apinex.bond/keys",
+    "quota_url": "https://apinex.bond/overview",
+    "docs_url": "https://apinex.bond/models"
+  },
+  "gmail_import": {
+    "supported": true,
+    "supports_sealed_gmail": true,
+    "supports_password_2fa": true,
+    "supports_manual_api_key": true,
+    "cookie_weaning": true,
+    "cookie_policy_note": "第三方站点：调用 /api/user/keys 提取 sk-apx-... 后立即剥离 *.google.* Cookie",
+    "email_restriction": "仅支持个人 @gmail.com 后缀邮箱（平台限制自定义企业域名邮箱登录）",
+    "automation_level": "全自动：自动勾选隐私条款 -> Continue with Google -> 自动创建/提取 sk-apx-... Key 并每日签到"
+  },
+  "how_to_add_steps": [
+    "方式1（最推荐）：点击「导入已固化 Gmail」选择 @gmail.com 账号，自动登录并提取 sk-apx-... 密钥与签到。",
+    "方式2（手动填 Key）：点「一键打开 API Key 网页」登录后复制 sk-apx-... -> 点「新增账号」填入邮箱与 API Key。"
+  ],
+  "account_fields": [
+    "个人 @gmail.com 邮箱（自动绑定独立 Clash 代理端口 + 浏览器 UA 穿透 Cloudflare）",
+    "APInex API Key（sk-apx-... 明文提取，0600 落盘）",
+    "第三方 Google Cookie 断奶标记 & /v1/models 探活状态"
+  ],
+  "free_models": [
+    "apinex_free/gemini-4-hydrogen",
+    "apinex_free/gemini-3.8-flash",
+    "apinex_free/gpt-6-luna",
+    "apinex_free/deepseek-v4.1-flash",
+    "apinex_free/deepseek-v4-pro-0813",
+    "apinex_free/glm-5.3",
+    "apinex_free/glm-5.3-flash",
+    "apinex_free/qwen-3.8-max",
+    "apinex_free/kimi-k3",
+    "apinex_free/minimax-m3.1-flash",
+    "apinex_free/hy4-flash"
+  ]
+}

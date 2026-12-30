@@ -1,4 +1,4 @@
-# Space AIES (AI Group Chat)
+# Space AIES
 
 多智能体群聊协作、队长辩论仲裁、账号池统一网关与可插拔跨网组网控制面（默认端口 `:8090`）。
 
@@ -119,7 +119,7 @@ bash scripts/join-mesh.sh \
 - **节点备注管理**：可在 WebUI「网络与组网管理」任意主机行右侧点击 **「备注」** 在线编辑主机显示名称、角色说明、物理局域网 IP、默认 SSH 用户与探测端口；也可参考 [`config/network_peers.example.json`](config/network_peers.example.json) 复制为 `config/network_peers.json`（已被 `.gitignore` 忽略，不会泄露私有 IP）。
 
 ```text
-ai-group-chat/
+space-aies/
 ├── deploy.sh                         # 一键部署与服务注册入口（支持免 root / .venv / EasyTier）
 ├── Dockerfile                        # 多阶段构建镜像（Node 22 前端构建 + Python 3.12 运行时）
 ├── docker-compose.yml                # 容器化一键编排配置

@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenAB helper captain progress bar (scheme1)
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/progress_bar.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export CURSOR_INVOKED_AS=cursor
+DIR="/home/ubuntu/.config/Cursor/User/globalStorage/anysphere.cursor-agent-worker/agent-cli/.local/share/cursor-agent/versions/2026.11.05-86047df"
+NODE_BIN="$DIR/node"
+if "$NODE_BIN" --use-system-ca --version >/dev/null 2>&1; then
+  exec -a cursor "$NODE_BIN" --use-system-ca "$DIR/index.js" "$@"
+fi
+exec -a cursor "$NODE_BIN" "$DIR/index.js" "$@"

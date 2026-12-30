@@ -1,0 +1,11 @@
+{
+  "accounts": [],
+  "bindings": {},
+  "shared": [],
+  "apps": {},
+  "strategy": "balance",
+  "quota_cooldown_min": 120,
+  "invalid_cooldown_min": 240,
+  "cf_wall_cooldown_min": 5,
+  "unsupported_cooldown_min": 5
+}

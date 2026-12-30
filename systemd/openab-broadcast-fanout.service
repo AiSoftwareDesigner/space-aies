@@ -1,0 +1,18 @@
+[Unit]
+Description=AI Group Chat broadcast fanout for @all and group mentions
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=BOTS_NAME_SUFFIX=leishen
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+ExecStartPre=-/home/ubuntu/ai-group-chat/bin/wait-proxy-7890.sh
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/broadcast_fanout.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

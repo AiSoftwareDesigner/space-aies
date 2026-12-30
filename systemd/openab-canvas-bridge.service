@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenAB helper canvas-bridge (scheme1)
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment="BOTS_CHANNEL=所有-bots"
+Environment=BOTS_CHANNEL_ID=C0EXAMPLE004
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/canvas_bridge.py
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=default.target

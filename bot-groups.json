@@ -1,0 +1,76 @@
+{
+  "说明": "在 Slack 里写 @组名 就让组里所有 bot 回复。bots.json 里的 bot 用显示名。外机组只由该组里带着 token 的 bot 发帖，本机 bot 不顶名；别的电脑不要再配同名组，否则会重复呼叫。Slack 用户组不能加入 bot，所以这里用纯文本 @leisheng / @think16 / @gamepc / @apple。",
+  "members": {
+    "ChatGPT-web": {
+      "uid": "U0EXAMPLE009"
+    },
+    "Cursor-leisheng": {
+      "uid": "U0EXAMPLE003"
+    },
+    "Antigravity-leisheng": {
+      "uid": "U0EXAMPLE001"
+    },
+    "Claude-leisheng": {
+      "uid": "U0EXAMPLE004"
+    },
+    "ChatGPT-leisheng": {
+      "uid": "U0EXAMPLE002"
+    },
+    "Gemini-leisheng": {
+      "uid": "U0EXAMPLE005",
+      "relay": true
+    },
+    "Antigravity-gamepc": {
+      "uid": "U0EXAMPLE010"
+    },
+    "Cursor-gamepc": {
+      "uid": "U0EXAMPLE011"
+    },
+    "WorkBuddy-leisheng": {
+      "uid": "U0EXAMPLE007"
+    }
+  },
+  "groups": {
+    "全部": [
+      "Cursor",
+      "Antigravity",
+      "Claude",
+      "ChatGPT",
+      "Gemini",
+      "Grok",
+      "WorkBuddy-leisheng"
+    ],
+    "think16": [
+      "ChatGPT",
+      "Antigravity",
+      "Cursor",
+      "Gemini",
+      "ChatGPT-web"
+    ],
+    "leisheng": [
+      "Cursor-leisheng",
+      "Antigravity-leisheng",
+      "Claude-leisheng",
+      "ChatGPT-leisheng",
+      "Gemini-leisheng",
+      "WorkBuddy-leisheng"
+    ],
+    "gamepc": [
+      "Antigravity-gamepc",
+      "Cursor-gamepc"
+    ],
+    "apple": []
+  },
+  "aliases": {
+    "所有人": "全部",
+    "频道": "全部",
+    "在线": "全部",
+    "everyone": "全部",
+    "channel": "全部",
+    "here": "全部",
+    "all": "全部",
+    "全体": "全部",
+    "大家": "全部",
+    "leishen": "leisheng"
+  }
+}

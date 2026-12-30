@@ -1,0 +1,9 @@
+{
+  "pool": "overchat",
+  "label": "Overchat AI",
+  "gateway_url": "http://127.0.0.1:8046",
+  "max_concurrency": 1,
+  "cooldown_sec": 120,
+  "daily_checkin": true,
+  "accounts": []
+}

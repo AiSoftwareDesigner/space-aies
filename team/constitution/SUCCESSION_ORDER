@@ -1,0 +1,9 @@
+# 队长顺位继承（上→下）。当前队长死亡/罢工/失联超过阈值，由下一位存活 bot 顶替。
+# 一名挂了看下一名；全体挂了才停。
+antigravity
+cursor
+chatgpt
+claude
+workbuddy
+geminiweb
+chatgptweb

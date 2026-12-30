@@ -1,0 +1,8 @@
+# Core WebUI & Control Plane dependencies
+aiohttp>=3.9.0
+cryptography>=41.0.0
+pyotp>=2.9.0
+websockets>=12.0
+
+# Optional browser automation (install via `./deploy.sh --with-playwright` when needed)
+# playwright>=1.44.0

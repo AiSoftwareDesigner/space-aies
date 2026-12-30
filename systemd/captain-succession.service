@@ -1,0 +1,14 @@
+[Unit]
+Description=Captain succession watchdog (vice-captain failover)
+After=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=http_proxy=http://127.0.0.1:7890
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/captain_succession.py

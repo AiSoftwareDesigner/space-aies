@@ -1,0 +1,165 @@
+# AI Group Chat .gitignore (2026-11-13)
+# Secrets, account tickets, browser profiles, runtime state and build/test artifacts stay out of git.
+# They live on each host's disk; moving a bot to a new host copies them separately (not via git).
+
+# --- Tokens / tickets / credentials ---
+*.token
+**/auth.json
+**/antigravity-oauth-token
+**/oauth-backup*/
+workspace/redeemed_accounts_raw.json
+**/credential_rotation_*.json
+**/.env
+claude/config.json
+**/sessions/*/storage_state.json
+
+# --- Browser profiles / account homes / tool caches ---
+**/chrome-profiles/
+**/*_donut_profiles/
+**/browser_profiles/
+**/profiles/
+**/hero_sms_profile*/
+**/homes/
+**/IndexedDB/
+**/Cookies
+**/Cookies-journal
+**/Login Data*
+**/Web Data*
+.config/
+.cache/
+.cursor/acp-sessions/
+.cursor/statsig*
+
+# --- Runtime state / logs / databases (scripts under state/ stay tracked) ---
+**/state/**
+!**/state/**/
+!**/state/**/*.py
+!**/state/**/*.sh
+**/logs/
+*.log
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+store.db*
+
+# --- Media / archives / binaries ---
+*.png
+*.PNG
+*.jpg
+*.jpeg
+*.webp
+*.gif
+*.mp4
+*.webm
+*.mov
+*.tar.gz
+*.tgz
+*.zip
+*.deb
+*.whl
+*.tflite
+*.wasm
+*.so
+*.raw
+*.mmdb
+*.yuv
+**/weights.bin
+bin/openab
+bin/cursor
+bin/cursor-bin
+workspace/bin/openab
+workspace/bin/cursor-bin
+chatgpt/state/box_xfer/codex
+agy/state/box-login-handoff/agy-cli-bin
+
+# --- Test outputs / attachments / diagnostics ---
+workspace/QA_*/
+workspace/qa_*/
+workspace/smart_search_transfer/
+workspace/attachments/
+workspace/_cap60_debug.txt
+workspace/notion_blocks_tree.txt
+**/screenshots/
+_diag/
+**/tmp/arg0/
+
+# --- Backups ---
+*.bak
+*.bak-*
+*.bak.*
+*.bak_*
+*.orig
+
+# --- Python ---
+__pycache__/
+
+# --- Old backups / package caches / dumps ---
+backups/
+.npm/
+git-meta/
+
+# chatgpt-codex-new runtime (sessions, per-account entries with auth.json, project roots, state)
+chatgpt-codex-new/app-data/
+chatgpt-codex-new/entries/
+chatgpt-codex-new/project-roots/
+chatgpt-codex-new/state/
+chatgpt-codex-new-sessions.json
+chatgpt-codex-new-sessions.json.lock
+chatgpt-codex-new-bot.token
+chatgpt-codex-new-app.token
+
+# --- Per-bot ACP project roots / entry homes (nested .git, host-local) ---
+**/project-roots/
+bots/**/entries/
+# Account pool files stay host-local after layout move
+**/accounts.json
+
+# --- Bot runtime app-data / session transcripts (may contain keys) ---
+**/app-data/
+**/shell_snapshots/
+**/sessions/**/*.jsonl
+**/user-archives/
+**/state/user-archives/
+# --- Virtualenvs / local tool installs under bots ---
+**/.venv*/
+**/venv/
+# Claude bot config (API keys); old path was claude/config.json
+bots/claude/config.json
+
+# --- Host junk / never upload ---
+**/node_modules/
+**/.pnpm-store/
+**/*.MEMORY.md.lock
+workspace/sandbox_codegraph/
+gmail/
+web2api-poc/
+workspace/dma_heap_project/
+bin/gw/cursor
+bin/gw/*.AppImage
+**/*.AppImage
+
+# --- Network mesh generated plugin launchers/secrets & local peer profiles ---
+**/network_plugins/**
+config/network_peers.json
+
+# --- Space AIES hardened release excludes ---
+/workspace/
+/.pytest_cache/
+**/__pycache__/
+bots/*/config.json
+bots/*/accounts.json
+bots/**/*.token
+bots/**/*-sessions.json
+bots/**/auth.json
+bots/**/workspace/
+bots/**/isolation/
+bots/**/profiles*/
+bots/**/*_donut_profiles/
+mcp-bridge/state*/
+ui/backups*/
+**/*.bak*
+**/*.sqlite*
+**/*.db
+ui/frontend/node_modules/

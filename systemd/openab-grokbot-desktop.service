@@ -1,0 +1,16 @@
+[Unit]
+Description=Grok Bot Desktop Agent (via VPN with sandbox fix)
+After=network.target
+
+[Service]
+Type=simple
+Environment=DISPLAY=:0
+Environment=XAUTHORITY=/run/user/1000/gdm/Xauthority
+Environment=XDG_RUNTIME_DIR=/run/user/1000
+Environment=DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus
+ExecStart=/home/ubuntu/.local/bin/grok-bot-via-vpn --ozone-platform=x11
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

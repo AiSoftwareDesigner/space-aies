@@ -1,0 +1,19 @@
+[Unit]
+Description=OpenAB debate / collab engine (program-driven state machine, bin/debate_engine.py)
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=BOTS_REAL_HOME=/home/ubuntu
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/debate_engine.py serve
+Restart=always
+RestartSec=3
+KillSignal=SIGTERM
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

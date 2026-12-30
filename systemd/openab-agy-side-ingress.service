@@ -1,0 +1,22 @@
+[Unit]
+Description=AI Group Chat Antigravity side ingress (16 slots; no progress publisher)
+After=network-online.target aigroupchat-agy.service
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=BOTS_REAL_HOME=/home/ubuntu
+Environment=BOTS_NAME_SUFFIX=leishen
+Environment=AGY_APP_DATA_ROOT=/home/ubuntu/ai-group-chat/agy/app-data
+Environment=PROGRESS_CHANNEL_ROOT=/home/ubuntu/ai-group-chat
+Environment=PROGRESS_POLL=2
+Environment=PROGRESS_ACK_EVERY=5
+Environment=BOTS_SIDE_SLOTS=16
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/progress_bar.py --ingress-only
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

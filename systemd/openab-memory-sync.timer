@@ -1,0 +1,10 @@
+[Unit]
+Description=Periodic OpenAB thread memory sync (all bots)
+
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=20min
+Persistent=true
+
+[Install]
+WantedBy=timers.target

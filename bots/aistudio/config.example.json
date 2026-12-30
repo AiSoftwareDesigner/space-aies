@@ -1,0 +1,9 @@
+{
+  "pool": "aistudio",
+  "label": "Google AI Studio",
+  "gateway_url": "http://127.0.0.1:8046",
+  "max_concurrency": 4,
+  "cooldown_sec": 60,
+  "daily_checkin": true,
+  "accounts": []
+}

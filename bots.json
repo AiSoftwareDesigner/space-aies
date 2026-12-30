@@ -1,0 +1,106 @@
+[
+  {
+    "name": "antigravity",
+    "backend": "agy",
+    "display": "Antigravity",
+    "token": "agy",
+    "unit": "aigroupchat-agy",
+    "bot_id": "U0EXAMPLE001",
+    "role": "captain",
+    "status": "active_debate_member"
+  },
+  {
+    "name": "chatgpt",
+    "backend": "codex",
+    "display": "ChatGPT-Codex-New",
+    "token": "chatgpt",
+    "unit": "openab-chatgpt-codex-new",
+    "bot_id": "U0EXAMPLE002",
+    "role": "member",
+    "status": "active_debate_member"
+  },
+  {
+    "name": "cursor",
+    "backend": "cursor",
+    "display": "Cursor-leishen",
+    "token": "cursor",
+    "unit": "aigroupchat-cursor",
+    "bot_id": "U0EXAMPLE003",
+    "role": "member",
+    "status": "active_debate_member"
+  },
+  {
+    "name": "claude",
+    "backend": "claude",
+    "display": "Claude-leishen",
+    "token": "claude",
+    "unit": "aigroupchat-claude",
+    "bot_id": "U0EXAMPLE004",
+    "role": "member",
+    "status": "active_debate_member"
+  },
+  {
+    "name": "geminiweb",
+    "backend": "geminiweb",
+    "display": "Gemini",
+    "token": "geminiweb",
+    "unit": "aigroupchat-geminiweb@gemini-web1",
+    "bot_id": "U0EXAMPLE005",
+    "role": "member",
+    "status": "active_debate_member"
+  },
+  {
+    "name": "chatgptweb",
+    "backend": "chatgptweb",
+    "display": "ChatGPT-Web1-leishen",
+    "token": "chatgptweb",
+    "unit": "aigroupchat-web@chatgpt-web1",
+    "bot_id": "U0EXAMPLE006",
+    "role": "member",
+    "status": "active_debate_member"
+  },
+  {
+    "name": "workbuddy",
+    "backend": "workbuddy",
+    "display": "WorkBuddy-leisheng",
+    "token": "workbuddy",
+    "unit": "openab-workbuddy",
+    "bot_id": "U0EXAMPLE007",
+    "status": "active_debate_member",
+    "role": "member",
+    "note": "openab-workbuddy active Slack bot; fixed stale disabled marker 2026-11-26"
+  },
+  {
+    "name": "chatgpt-codex-new",
+    "backend": "codex-new",
+    "display": "ChatGPT-Codex-New",
+    "token": "chatgpt-codex-new",
+    "unit": "openab-chatgpt-codex-new",
+    "bot_id": "U0EXAMPLE002",
+    "role": "experiment",
+    "status": "testing_shared_chatgpt_tokens",
+    "note": "Temporarily sharing ChatGPT Slack tokens (U0EXAMPLE002); openab-chatgpt stopped during test"
+  },
+  {
+    "name": "deepseekweb",
+    "backend": "deepseekweb",
+    "display": "DeepSeek-Web",
+    "token": "deepseekweb",
+    "unit": "deepseek-mcp-bridge.service",
+    "bot_id": "U0EXAMPLE008",
+    "role": "member",
+    "status": "active_debate_member",
+    "note": "DeepSeek Web MCP Bridge (:8797, standalone without Slack)"
+  },
+  {
+    "name": "googleweb",
+    "backend": "googleweb",
+    "display": "Google-AI-Mode",
+    "token": "googleweb",
+    "unit": "google-mcp-bridge.service",
+    "bot_id": "GOOGLE_AI_MCP_BRIDGE",
+    "role": "member",
+    "status": "active_debate_member",
+    "note": "Google Search AI Mode (udm=50) Web MCP Bridge (:8798, standalone without Slack)"
+  }
+]

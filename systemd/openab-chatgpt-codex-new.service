@@ -1,0 +1,26 @@
+[Unit]
+Description=OpenAB Slack bot chatgpt-codex-new (forked from antigravity; experiment)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=BOTS_REAL_HOME=/home/ubuntu
+Environment=BOTS_NAME_SUFFIX=leishen
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+Environment=OPENAB_BOT=chatgpt-codex-new
+Environment=CODEX_APP_HOMES=/home/ubuntu/ai-group-chat/chatgpt/homes
+Environment=BOTS_SIDE_SLOTS=16
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=-/home/ubuntu/ai-group-chat/bin/ensure-clash.sh
+ExecStart=/home/ubuntu/ai-group-chat/bin/run-openab.sh /home/ubuntu/ai-group-chat/chatgpt-codex-new.toml /home/ubuntu/ai-group-chat/chatgpt-codex-new-bot.token /home/ubuntu/ai-group-chat/chatgpt-codex-new-app.token
+Restart=always
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=20
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

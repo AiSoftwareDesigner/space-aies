@@ -1,0 +1,15 @@
+{
+  "mode": "shared_across_accounts",
+  "description": "Switching CodeBuddy pool accounts must NOT wipe local conversations/work state. Only auth credentials rotate.",
+  "paths": {
+    "projects": "~/.codebuddy/projects",
+    "sessions": "~/.codebuddy/sessions",
+    "memories": "~/.codebuddy/memories",
+    "active_auth": "~/.local/share/CodeBuddyExtension/Data/Public/auth"
+  },
+  "rules": [
+    "use <acct> replaces active auth only",
+    "never rm -rf projects/sessions on account switch",
+    "Donut Gmail profiles are per-account; CodeBuddy workspace is shared"
+  ]
+}

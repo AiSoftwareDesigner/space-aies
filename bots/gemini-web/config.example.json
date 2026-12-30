@@ -1,0 +1,62 @@
+{
+  "files": {
+    "reader": "gemini",
+    "allow_roots": [
+      "/"
+    ],
+    "deny_globs": [
+      "**/.env*",
+      "*token*",
+      "*.token",
+      "*secret*",
+      "*.pem",
+      "*.key",
+      "id_rsa*",
+      "~/.ssh/**",
+      "~/.gnupg/**",
+      "**/webhook.json",
+      "**/webhook.json.*",
+      "**/accounts.json",
+      "~/openab-scheme1/geminiweb/profiles/**",
+      "~/.config/google-chrome/**",
+      "~/.config/chromium/**",
+      "~/snap/chromium/**",
+      "~/.mozilla/**",
+      "~/.cache/ms-playwright/**",
+      "~/.config/*/Cookies",
+      "/proc/**",
+      "/sys/**",
+      "/dev/**"
+    ],
+    "base": "/app",
+    "file_max": 60000,
+    "total_max": 180000,
+    "max_rounds": 20,
+    "time_budget": 1200
+  },
+  "accounts": [],
+  "bindings": {},
+  "shared": [],
+  "apps": {},
+  "quota_cooldown_min": 180,
+  "invalid_cooldown_min": 360,
+  "account_max_tier": {
+    "acct1": "Gemini 4",
+    "acct2": "Gemini 4",
+    "acct3": "Gemini 4",
+    "acct4": "Gemini 4",
+    "acct5": "Gemini 4",
+    "acct6": "Gemini 4",
+    "acct7": "Gemini 4",
+    "acct8": "Gemini 4",
+    "acct10": "Gemini 4",
+    "acct11": "Gemini 4",
+    "acct12": "Gemini 4",
+    "acct13": "Gemini 4"
+  },
+  "prefer_accounts": [],
+  "warm_slots": [],
+  "switch_states": {},
+  "strategy": "balance",
+  "warm_bound_only": true
+}

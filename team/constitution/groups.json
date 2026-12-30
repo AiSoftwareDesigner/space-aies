@@ -1,0 +1,40 @@
+{
+  "groups": {
+    "think16": {
+      "description": "ThinkBook 精简组：ChatGPT / Antigravity / Cursor / Gemini / ChatGPT-web（已移除 Claude、Grok）",
+      "members": [
+        "U0EXAMPLE018",
+        "U0EXAMPLE012",
+        "U0EXAMPLE013",
+        "U0EXAMPLE019",
+        "U0EXAMPLE009"
+      ]
+    },
+    "leishen": {
+      "description": "雷神上所有 bot（8 位在编审议人，2026-11-04 管理员核定：含 ChatGPT-leishen、ChatGPT-Web1-leishen 与 WorkBuddy-leisheng）",
+      "aliases": [
+        "leisheng"
+      ],
+      "members": [
+        "U0EXAMPLE003",
+        "U0EXAMPLE001",
+        "U0EXAMPLE004",
+        "U0EXAMPLE002",
+        "U0EXAMPLE005",
+        "U0EXAMPLE006",
+        "U0EXAMPLE007"
+      ]
+    },
+    "gamepc": {
+      "description": "GamePC 上所有 bot",
+      "members": [
+        "U0EXAMPLE010",
+        "U0EXAMPLE011"
+      ]
+    },
+    "apple": {
+      "description": "Apple 上所有 bot（先留空）",
+      "members": []
+    }
+  }
+}

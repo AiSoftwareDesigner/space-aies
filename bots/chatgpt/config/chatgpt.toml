@@ -1,0 +1,32 @@
+[slack]
+bot_token = "${SLACK_BOT_TOKEN}"
+app_token = "${SLACK_APP_TOKEN}"
+allow_all_channels = true
+allow_bot_messages = "mentions"
+allow_user_messages = "mentions"
+max_bot_turns = 10000
+assistant_mode = false
+streaming = true
+
+[agent]
+command = "/home/ubuntu/ai-group-chat/bin/cli_acp.py"
+args = ["chatgpt"]
+working_dir = "/home/ubuntu/ai-group-chat/workspace"
+inherit_env = ["BOTS_NAME_SUFFIX", "OPENAB_HOME", "BOTS_REAL_HOME", "OPENAB_BOT", "BOTS_HOST_PREFIX"]
+
+[pool]
+max_sessions = 64
+session_ttl_hours = 12
+# Adapters stop a turn after 10 min WITHOUT progress (BOTS_STALL_SEC) or at the 2 h cap
+# (BOTS_CAP_SEC=7200); this is only the outer safety net, kept above the cap.
+prompt_hard_timeout_secs = 7500
+
+[reactions]
+enabled = true
+
+[stt]
+# local whisper (bin/local_stt.py, openab-stt.service) - no external API, no key
+enabled = true
+api_key = "local"
+model = "whisper-small"
+base_url = "http://127.0.0.1:8791/v1"

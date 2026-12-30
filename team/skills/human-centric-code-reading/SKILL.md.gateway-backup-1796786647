@@ -1,0 +1,117 @@
+---
+name: human-centric-code-reading
+description: >-
+  Explore, analyze, and explain unfamiliar C/C++, Linux kernel, or userspace
+  projects following this user's cross-session human mental model distilled into
+  Four Invariant Cognitive Axioms (Macro Coordinate Frame First, Contrastive
+  Before/After Framing, Unbroken Closed-Loop Causality, and Lossless Micro
+  Drill-Down with Recursive Full-Member Struct Inspection). Use whenever helping
+  understand, trace, report on, or visualize any codebase.
+---
+
+# Human-Centric Code Reading (`human-centric-code-reading`)
+
+Distilled into a **transferable human engineering mindset** ([USER_COGNITIVE_PROFILE.md](./references/USER_COGNITIVE_PROFILE.md)) so every unfamiliar codebase analysis or 3D explainer meets an experienced engineer's mental model on the **first pass**, without forcing the human to act as QA or ask the same steering questions again.
+
+---
+
+## 〇、思维本质与前置门禁（Pre-Execution Thinking Protocol）
+
+动手写任何解读文档或 3D 代码前，先用这三条第一性法则校准方向——**Skill 给你的是“思维逻辑与视觉母语”，绝不是“把新代码塞进旧例子的模板牢笼”**：
+
+1. **按“人类发问序列 × 独特业务逻辑”规划全景，绝不止步于通用骨架**：
+   - 遇到新工程时，先明确区分：**① 通用宿主骨架**（如 OS 驱动注册/IPC/构建系统） vs **② 本工程独有的核心业务价值**（如算力引擎编译与加载、任务并发调度队列、页表映射与总线路由、功耗与故障恢复状态机、上下游 SDK 流转）。
+   - **以“人类从零学透这套代码时会依次问哪 4~7 个问题”为主轴组织视图和 3D 标签页**，优先用**可交互 3D 空间模型 + 结构化图表**表达完整业务逻辑与架构，绝不用大段纯文字交差或遗漏业务主线。
+2. **事实 → AST Code-Graph → 视觉容器（彻底禁止“模板重力绑架代码事实”）**：
+   - 绘制任何调用树、调用链或跨库路径前，**必须先从本地源码构建真实的 AST / Code-Graph**（`clang.cindex` / Tree-sitter / Graphify，含函数边界、直接调用 `CALL_EXPR`、函数指针/回调表、宏展开 `module_init`/`subsys_initcall`/`platform_driver`/`request_irq` 及跨仓构建脚本 `.so` 依赖）。
+   - **视觉区段由真实调用起源决定，绝不为填充“左 App → 中 .so → 右内核”版式而给纯内核/独立函数硬加伪造上游**！同时强制校验**跨视图一致性**：宏观架构图认定某阶段纯属内核自触发（`initcall`/`probe`/ISR/`kthread`），微观工作台绝不可画成用户态 App 发起。
+3. **跨项目视觉母语一致 + 交付前“挑剔工程师”前置自检**：
+   - 同类 CS 概念跨项目保持同一套标准 3D 原型；交卷前对照 [PROACTIVE_CONFUSION_CHECKLIST.md](./references/PROACTIVE_CONFUSION_CHECKLIST.md) 主动以挑剔审阅者视角自审，确认无核心逻辑遗漏、无假调用、无跨页矛盾、无视觉拥堵后才输出。
+
+---
+
+## 一、四维信息闭环公理与零虚构底线（Core Axioms）
+
+0. **底线红线：Code-Graph 源码实证与「六类真起源严格分流」（Zero-Fabrication Call-Origin Rule）**：
+   - 依据 AST 入度与触发机制，将每条调用链/函数严格分流为 6 类互斥起源 `originKind`：
+     - `kernel_initcall`（`module_init`/`subsys_initcall`/`fs_initcall`/`module_exit`）→ 仅由内核 `do_one_initcall()`/`insmod`/`rmmod` 自举，**0 App、0 `.so` 上游**；
+     - `kernel_bus_probe`（`platform_driver.probe`/`.remove`/PM）→ 仅由总线匹配/`really_probe()` 触发，**0 App，且处于设备探测阶段时 `struct file` 尚未创建**；
+     - `kernel_irq`（`request_irq` ISR）→ 仅由硬件中断控制器 → `handle_irq_event()` 触发，**0 App**；
+     - `kernel_internal` / `standalone` → 仅展示 AST 实测的真实内部/线程/回调调用方；若全仓入度为 0 则显式标明 `[0 AST callers / 独立函数]`，绝不强行挂靠无关节点或硬连不互调的兄弟 API；
+     - `userspace_to_kernel` → 仅当跨仓 AST 检出真实用户态代码通过系统调用跨入驱动 `file_operations`/`proc_ops` 时，才在最左侧渲染用户态调用链与实测 `.so` 跃迁；
+     - `userspace_sdk_chain` → 用户态库自身源码必须标为 **`SDK/源码调用树`**（绝不误标成 `内核调用树`），仅在当前拍确实发起系统调用时才挂载 VFS/内核对象；
+   - **函数内源码执行顺序与接口契约 100% 保真**：不得调换语句执行前后次序，不得展示 `file_operations` 中并未实现的虚构回调（例如未实现 `.mmap` 却标成可 mmap）。
+
+1. **公理一：宏观先立坐标（Macro Coordinate Frame First）**
+   - 先立“3 万英尺全局叙事与四重坐标”，再入具体函数或网格：
+     ① **`Makefile`/Kconfig 编译因果与 `.o` 链接归属树**：区分真实编译链接进目标的 `.o` vs 同目录未编译灰显文件，以及通过 `git diff` 核验的 **上游原生 / 团队修改 / 团队新增** 血统；
+     ② **目标系统分层与设计分工**：说清为何分成这些层级与结构域；
+     ③ **实例基数 `1 : M : K`**：单例 vs 设备/队列级 vs 每次动态请求实例；
+     ④ **实板/运行态硬件与启动坐标**：真实 DTS 地址与完整上电/启动时序。
+
+2. **公理二：对照对比、原子拆拍与形意同构（Contrastive Framing & Shape-Semantics Isomorphism）**
+   - 永远成对展示反差而非平面罗列：**跨域能力互补**（如路径名归属层 vs 设备号与执行表归属层）、**前后状态演化**（必须把“建空管理骨架如 `gen_pool_create`”与“挂位图/物理资源如 `gen_pool_add`”拆成独立节拍对比）、**Without-X vs With-X 动机代码对比**（附真实调用方）。
+   - **形意同构（绝不对称混形） & 跨层绝不混画（禁用中栏`造物台`）**：控制结构体必须直接按 **`StructTower3D + Struct2ColCard3D`（Tab 5 同款 3D 塔＋精简双列卡）** 动态生成并高亮成员，严禁塞进中间冗余的“本拍软件造物台”列表架；唯一记账位图用真实高清晰度二维像素网格（`16×2` `0`/`1` 像素块 ＋ 平铺 DDR 切段条），下方直接配真实发光 **扁长 3D 物理 DDR 长棱柱**（禁止未 `add` 时提前画灰壳空位图框，更严禁把 `dma_heap`/`cdev` `250:0` 混画进内存池内，严格“调到谁才显示谁”）。
+
+3. **公理三：三界无断层闭环 & 1:1 代码拍运行态同步（Tri-Plane 1:1 Code-Beat Causality）**
+   - **3D 视图与外部状态面板即当前高亮 `▶` 代码行执行后的真实内核镜像——严禁剧透未执行行，严禁编造 `$ tree` 等假命令行**：
+     - **① 执行主轴**：沿真实时间线（`T0` 到逆序销毁）逐拍 `1/N..N/N` 同步推进，明示每步之后**什么尚不存在**、真调用者与助手工分工、完整签名与键类型交接边界；
+     - **② 内部数据结构全同步 Diff**：动态生成与修改的所有内核结构体一律通过 `StructTower3D + Struct2ColCard3D` 原地呈现；
+     - **③ 纯净可折叠 Linux 目录树外部视图**：统一使用 VSCode 风格可折叠 `/` 目录 `tree`（`▾/▸ 📁`、`├─/└─`、软链/文件图标与 `+ / ~ / -` Diff 高亮）；**Shell 树中严禁放入任何非文件路径的文字描述（如 `[内核] kmalloc ...`、`扫描 DTS...`），只允许真实 `/dev/`、`/sys/`、`/proc/` 目录节点与软链在创建/修改/删除时伴随高亮**。
+
+4. **公理四：宏观不丢微观 · 全量无损可递归下钻（Lossless Multi-Scale Fidelity）**
+   - 设立独立专页支持无损下钻：
+     - **重要结构体 3D 递归塔标签页**：精简两列表格（去头部冗余大段prose、`struct <name>` 首行完整显示 + 路径次行、第一列用内联 `▸` 替代臃肿黄胶囊、`成员 | 含义与运行值`）+ 可拖拽放大 + 源码核对全成员；**2D 卡片拖拽与画布平移必须同背后的 3D `StructTower3D` 与管道 100% 刚性合体跟随（禁止屏边独立夹紧造成分离）**；
+     - **`Makefile` 编译与血统树标签页**：可折叠目录 `tree`，直观对照已编译 `.o` 与未编译源码；
+     - **VSCode 单文件速通工作台**：左栏 **目录树资源管理器 → 完整函数大纲（标明入度/出度与 AST 链归属）** → 右侧同一 `A→B→C→D` 调用跳转 3D 场景与按需动态装配的标准化子系统模型。
+   - **图文表格与交互可视化领先**：所有报告与原理答疑一律以 **交互式可视化组件（如位图像素模拟器/滑块/对照图）+ 3D/架构图 + 紧凑对照表格 + 短句结论** 领先，禁止纯文字墙；路径与行号 100% 本地核验，统一用 `file://` 链接。
+
+---
+
+## 二、6 阶段标准执行流水线（Execution Playbook）
+
+### Stage 0: 人类问题映射 & Code-Graph AST 提取（必做先手）
+1. 扫读目录与构建文件（`Makefile`/`Kbuild`/`Kconfig`/`defconfig`/`CMakeLists.txt`），优先核对仓内是否已有 AST/Code-Graph 产物（如 `graphify-out/`、`.codegraph`——务必核实其覆盖范围，切忌误以为覆盖了兄弟包）；对未覆盖路径用本地工具提取全仓及上下游跨包（App/SDK → 框架 → HAL/DWL → syscall → 内核/硬件）的真实调用边、函数行号、宏展开与回调表。
+2. 列出目标工程**核心业务逻辑清单**与**人类理解发问序列**，据此设计场景与标签页分工；若为驱动/硬件栈，明确对齐「**全栈图形架构 → 上层预配置参数流 → 单次请求热路径调用链 → 按因果分期组织的硬件寄存器**」主线。
+
+### Stage 1–2: 宏观坐标、核心业务契约与基数解剖
+- 输出架构边界与所有权表、编译 `.o` vs 未编译文件对照、上游 vs 定制血统、`Without-X vs With-X` 动机对比、`1:M:K` 基数及核心控制结构全成员契约（区分真实支持的接口，绝不虚构未注册回调）。
+- 涉及外设/加速驱动时，同步拆分并映射**轨一「预配置与探测期静态参数流」**（上层组件/通道选项 -> 中间接口结构体 -> 硬件总线/分块/后处理静态设置）。
+
+### Stage 3–4: 三界无断层时序推演 & 主动排雷（Proactive Confusion Pre-emption）
+- 从最早前置基线 `T0` 连贯走到运行态调用与逆序销毁，解码所有框架钩子（路径拼接规则、后台线程、二级查找数组、不对称命名）；同步演练**轨二「单次业务请求热路径」**（一次上层提交如何经 AST 实证逐跳穿过用户态/DWL/`ioctl`/内核排队直到 ISR 唤醒），并将编程到的硬件寄存器按**执行因果阶段**（发现复位 / 静态控制 / 包级语法 / 64 位 DMA 指针 / 队列指令 / 触发与中断状态）分期归组，逐条回溯其上层来源变量与 `file:line`。
+- 运行 [PROACTIVE_CONFUSION_CHECKLIST.md](./references/PROACTIVE_CONFUSION_CHECKLIST.md) 全项，并在输出中提前点破易混淆细节，不等人追问。
+
+### Stage 5–6: 标准化 3D 交互场景构建、自审与同步
+- 直接按标准命名复用 [`code-explainer-3d`](file:///home/ubuntu/.gemini/config/skills/code-explainer-3d/SKILL.md) 资产套件构建可交互 3D 模型（[CANONICAL_3D_PREFABS.md](file:///home/ubuntu/.gemini/config/skills/code-explainer-3d/references/CANONICAL_3D_PREFABS.md)）。
+- 交付前执行全站**跨 Tab 因果一致性核查 + 无头浏览器视觉与重叠自动化审计**；若修改了本技能、3D 技能或全局规则，立即运行 `bash ~/.gemini/config/skills/sync_skills_to_leishen.sh`。
+
+---
+
+## 三、从人类提问提炼需求（Demand Distillation · 禁止原话入库）
+
+人类追问不是 backlog 条目，而是**暴露认知闭环缺口**。写入本 Skill / 画像时，必须先做「提问 → 本质缺口 → 可复用原则」升华，**禁止把抱怨原文或单次题目清单直接塞进条款**。
+
+### 3.1 蒸馏算法（每次被纠正时强制跑）
+1. **表面问题**：人类字面上问了什么（类型？对应关系？为什么能挂多个？字看不清？）。
+2. **背后任务**：他此刻要完成哪一种理解劳动（建立类型心智模型 / 验证形意同构 / 在场景内读完字段而不离开）。
+3. **系统缺口**：现有讲解缺的是「信息」还是「交互可达性」还是「同屏对照」。
+4. **原则升级**：写成跨项目可复用的硬规则（做什么 / 禁止什么），并回写 [USER_COGNITIVE_PROFILE.md](./references/USER_COGNITIVE_PROFILE.md) 的鸿沟表，而不是只修当前页。
+
+### 3.2 本轮会话升华出的硬原则（形 · 型 · 可读）
+| 人类追问所暴露的缺口 | 升华后的原则（后续默认遵守） |
+| :--- | :--- |
+| 只讲「probes 是数组」却不挂结构体塔 | **形+型同屏**：机架/几何（形）出现时，必须同步挂载 `StructTower3D` 展示真实类型与字段（型）；禁止只丢对照表或行号让人自己翻 `map.c`。 |
+| 「M250 怎么对应 probes[250]」「为何一槽多 minor」 | **形意同构必须可验证**：一维桶头 / 链表节点 / `range` / 共用 `ops` 要在同一拍映射到 3D 零件（行 / 柱 / 顶帽），并用人话字幕点破「下标不变、变的是链表」。 |
+| 结构体框太小、字段被裁切/只能滚动，或误用 scale 放大字 | **拉框露内容 ≠ 放大字 ≠ 相机缩放**：右下角拖应改变卡片 **width/height**，让更多成员行同时可见；禁止用 `transform: scale` 冒充「伸缩」，也禁止只给 Orbit zoom。 |
+| 「这些东西难道让我自己去查吗」 | **出现即供给**：讲解中首次出现的 `struct`/关键 typedef，按拍挂载进场景并高亮当拍相关字段；禁止假设人类已背过定义。 |
+| 纠正「不要把问题直接塞进 skill」 | **蒸馏优先于归档**：Skill 沉淀的是思维协议与质量底线；用户原话只作蒸馏原料，写入的是原则与门禁。 |
+| 讲驱动/硬件时孤立罗列寄存器手册，未从上层动作一路串到底层硬件 | **动作驱动的端到端垂直穿透（Action-to-Register Vertical Trace）**：讲解驱动或硬件加速栈时，必须先立图形化全栈结构，再以人类真实业务动作（① 预配置期：组件/通道参数如何逐层下传并完成探测期静态硬件配置；② 运行期：上层发起一次典型请求如送入一个 packet/任务，经 AST/CodeGraph 实证逐跳穿过 SDK/DWL/syscall/驱动，最终装填到哪些控制与执行寄存器、触发硬件并回写状态）为主线组织寄存器表；**严禁脱离上层参数与调用因果把寄存器当静态字典平铺**。 |
+
+### 3.3 交付自检（与结构体/寄存器相关时追加）
+- [ ] 本拍出现的关键结构体是否已 `mounts` 含 `struct` 且字段可读？
+- [ ] 用户能否拖大结构体外框，使更多字段行直接露出来（而不是只把字 scale 变大）？
+- [ ] 「数组/链表/哈希桶」是否同时有几何形与类型塔，且字幕说明索引语义？
+- [ ] **双轨因果与逻辑化寄存器表（驱动/硬件类任务必查）**：是否以图形化架构图+调用时序图开篇，核明实仓 AST/Code-Graph 覆盖范围，分别梳理「预配置/通道参数映射」与「单次请求热路径 AST 调用链」，并按执行因果阶段归组硬件寄存器（逐条绑定上层源参数、`file:line`、读写属性，杜绝按地址平铺字典）？
+- [ ] 涉及驱动与硬件寄存器时，是否按「全栈图形架构 → 预配置参数传递 → 单次典型请求的 AST 全链路 → 静态/动态寄存器因果映射表（上层参数→中间字段→寄存器偏移/位域）」呈现，而非孤立罗列寄存器手册？
+- [ ] 若人类追问，是否先蒸馏成原则再改 Skill，而不是粘贴原话？

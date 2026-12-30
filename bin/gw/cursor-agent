@@ -1,0 +1,14 @@
+#!/bin/bash
+set -euo pipefail
+G="$(cd "$(dirname "$0")" && pwd)"
+A="$(dirname "$(realpath ~/.local/bin/agent)")"
+export FORCE_PROC_COMM=cursor
+export LD_PRELOAD="$G/../libforce_comm.so${LD_PRELOAD:+:$LD_PRELOAD}"
+# also allow bin/libforce
+[ -f "$G/../libforce_comm.so" ] || LD_PRELOAD="$G/libforce_comm.so${LD_PRELOAD:+:$LD_PRELOAD}"
+export LD_PRELOAD="${LD_PRELOAD:-$G/libforce_comm.so}"
+export FORCE_PROC_COMM=cursor
+export NODE_OPTIONS="${NODE_OPTIONS:+$NODE_OPTIONS }--dns-result-order=ipv4first"
+unset http_proxy https_proxy HTTP_PROXY HTTPS_PROXY || true
+export NO_PROXY="*"
+exec "$G/cursor" --use-system-ca "$A/index.js" "$@"

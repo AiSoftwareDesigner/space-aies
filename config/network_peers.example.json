@@ -1,0 +1,26 @@
+{
+  "100.64.10.1": {
+    "name": "control-plane-01",
+    "role": "AI Group Chat 主控节点 (:8090)",
+    "lan_hint": "192.168.1.10",
+    "probe_port": "8090",
+    "ssh_user": "ubuntu",
+    "note": "WebUI 控制面与多智能体调度总线"
+  },
+  "100.64.10.2": {
+    "name": "gpu-worker-01",
+    "role": "双卡推理与视频生成节点",
+    "lan_hint": "192.168.1.50",
+    "probe_port": "22",
+    "ssh_user": "ubuntu",
+    "note": "ComfyUI / LLM 推理算力主机"
+  },
+  "192.168.1.88": {
+    "name": "lan-workstation-win",
+    "role": "同局域网免装子网设备 (-n 路由直达)",
+    "lan_hint": "192.168.1.88",
+    "probe_port": "8188",
+    "ssh_user": "admin",
+    "note": "通过同网段已入网节点的 EasyTier -n 192.168.1.88/32 免安装直连"
+  }
+}

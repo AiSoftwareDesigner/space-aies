@@ -1,0 +1,17 @@
+[Unit]
+Description=AI Group Chat Management Web UI (:__PORT__)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__ROOT_DIR__
+Environment=OPENAB_HOME=__ROOT_DIR__
+Environment=PYTHONUNBUFFERED=1
+ExecStart=__PYTHON_BIN__ __ROOT_DIR__/ui/server.py --root __ROOT_DIR__ --host __HOST__ --port __PORT__ __AUTH_FLAGS__ serve
+Restart=always
+RestartSec=3
+TimeoutStopSec=25
+
+[Install]
+WantedBy=default.target

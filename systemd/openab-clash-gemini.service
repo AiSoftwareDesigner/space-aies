@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenAB Clash Gemini sidecar (:17890 fallback examplecorp+SG)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat/clash-gemini
+ExecStart=/usr/bin/verge-mihomo -d /home/ubuntu/ai-group-chat/clash-gemini -f /home/ubuntu/ai-group-chat/clash-gemini/config.yaml
+Restart=always
+RestartSec=3
+# Do NOT enable TUN; must not bind :7890 (Clash Verge owns that).
+
+[Install]
+WantedBy=default.target

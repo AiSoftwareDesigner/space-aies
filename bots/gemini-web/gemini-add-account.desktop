@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Gemini 添加账号
+Comment=给 Slack 的 Gemini 网页机器人添加一个谷歌账号（负载均衡 + 失效自动切换）
+Exec=/home/ubuntu/openab-scheme1/geminiweb/add-account-bg.sh
+Icon=/opt/google/chrome/product_logo_256.png
+Terminal=false
+Categories=Utility;

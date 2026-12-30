@@ -1,0 +1,9 @@
+# 修理工顺位（上→下）。当前修理工死亡/失联，由下一位存活 bot 顶替。
+# 职责：检测存活列表；辩论/协作中有 bot 不工作时，在存活 bot 中新开修理会话修复。
+cursor
+antigravity
+chatgpt
+claude
+workbuddy
+geminiweb
+chatgptweb

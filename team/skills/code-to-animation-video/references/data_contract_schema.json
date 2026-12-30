@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "CodeExplainerStepContract",
+  "description": "5维源码绑定元数据契约与物理条带状态契约",
+  "type": "array",
+  "items": {
+    "type": "object",
+    "required": [
+      "step",
+      "title",
+      "repo_revision",
+      "file_path",
+      "line_range",
+      "symbol_name",
+      "snippet_sha256",
+      "code_snippet",
+      "memory_strip_state"
+    ],
+    "properties": {
+      "step": { "type": "integer", "minimum": 1 },
+      "title": { "type": "string" },
+      "repo_revision": { "type": "string" },
+      "file_path": { "type": "string" },
+      "line_range": { "type": "string" },
+      "symbol_name": { "type": "string" },
+      "snippet_sha256": { "type": "string" },
+      "code_snippet": { "type": "string" },
+      "explanation": { "type": "string" },
+      "memory_strip_state": {
+        "type": "object",
+        "required": ["base_address", "total_bytes", "segments"],
+        "properties": {
+          "base_address": { "type": "string" },
+          "total_bytes": { "type": "integer" },
+          "segments": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["offset", "size", "state", "color", "label"],
+              "properties": {
+                "offset": { "type": "integer" },
+                "size": { "type": "integer" },
+                "state": {
+                  "type": "string",
+                  "enum": ["FREE", "ALLOCATED", "SUB_SLICED", "RELEASED_HOLE", "RESERVED"]
+                },
+                "color": { "type": "string" },
+                "label": { "type": "string" },
+                "details": { "type": "string" }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

@@ -1,0 +1,10 @@
+{
+  "pool": "codebuddy",
+  "strategy": "sticky",
+  "apps": {},
+  "bindings": {},
+  "shared": [],
+  "accounts": [],
+  "active": "",
+  "notes": ""
+}

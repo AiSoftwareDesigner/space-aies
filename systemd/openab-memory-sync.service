@@ -1,0 +1,8 @@
+[Unit]
+Description=OpenAB thread memory -> bot long-term memory sync (all bots)
+
+[Service]
+Type=oneshot
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/memory_sync.py --all

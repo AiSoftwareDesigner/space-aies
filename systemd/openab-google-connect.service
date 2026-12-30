@@ -1,0 +1,13 @@
+[Unit]
+Description=OpenAB google_connect_proxy :8899 (Clash fake-ip bypass for Google OAuth)
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/google_connect_proxy.py
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=default.target

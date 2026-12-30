@@ -1,0 +1,17 @@
+services:
+  aigroupchat:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: aigroupchat-ui
+    restart: unless-stopped
+    ports:
+      - "${AGUI_PORT:-8090}:8090"
+    environment:
+      - OPENAB_HOME=/app
+      - AGUI_TRUST_LOCAL=${AGUI_TRUST_LOCAL:-1}
+      - AGUI_NO_AUTH=${AGUI_NO_AUTH:-0}
+    volumes:
+      - ./runtime/state:/app/state
+      - ./runtime/logs:/app/logs
+      - ./runtime/workspace:/app/workspace

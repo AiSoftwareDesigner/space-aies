@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Antigravity 添加账号
+Comment=给 Slack 的 Antigravity 机器人添加一个谷歌账号（额度用尽时自动切换）
+Exec=gnome-terminal --title="Antigravity 添加账号" -- env AGY_ADD_PAUSE=1 /home/ubuntu/openab-scheme1/agy/add-account.sh
+Icon=/usr/share/icons/hicolor/512x512/apps/antigravity.png
+Terminal=false
+Categories=Utility;

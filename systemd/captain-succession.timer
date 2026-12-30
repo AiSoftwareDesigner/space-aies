@@ -1,0 +1,11 @@
+[Unit]
+Description=Run captain succession watchdog every minute
+
+[Timer]
+OnBootSec=45
+OnUnitActiveSec=60
+AccuracySec=10
+Unit=captain-succession.service
+
+[Install]
+WantedBy=timers.target

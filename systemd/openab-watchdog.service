@@ -1,0 +1,7 @@
+[Unit]
+Description=OpenAB watchdog (scheme1)
+
+[Service]
+Type=oneshot
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/bin/openab_watchdog.py

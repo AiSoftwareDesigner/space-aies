@@ -1,0 +1,27 @@
+[Unit]
+Description=AI Group Chat Gemini-web relay for Slack app %i
+After=network-online.target
+StartLimitIntervalSec=0
+ConditionPathExists=/home/ubuntu/ai-group-chat/geminiweb/apps/%i/bot.token
+ConditionPathExists=/home/ubuntu/ai-group-chat/geminiweb/apps/%i/app.token
+
+[Service]
+WorkingDirectory=/home/ubuntu/ai-group-chat/geminiweb
+Environment=HTTPS_PROXY=http://127.0.0.1:7890
+Environment=HTTP_PROXY=http://127.0.0.1:7890
+Environment=NO_PROXY=127.0.0.1,localhost
+Environment=GEMINIWEB_PROXY=http://127.0.0.1:7890
+Environment=GEMINIWEB_ENGINE=playwright
+Environment=GEMINIWEB_GOTO_TIMEOUT_MS=180000
+Environment=GEMINIWEB_LOWBAND=1
+Environment=GEMINIWEB_TIMEOUT=420
+Environment=GEMINIWEB_BOX_TIMEOUT_MS=120000
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/geminiweb/relay.py --app %i
+Restart=always
+RestartSec=15
+TimeoutStopSec=30
+StandardOutput=append:/home/ubuntu/ai-group-chat/geminiweb/apps/%i/relay-systemd.log
+StandardError=append:/home/ubuntu/ai-group-chat/geminiweb/apps/%i/relay-systemd.log
+
+[Install]
+WantedBy=default.target

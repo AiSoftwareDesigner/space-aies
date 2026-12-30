@@ -1,0 +1,26 @@
+[Unit]
+Description=AI Group Chat Slack bot cursor (leishen)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=BOTS_REAL_HOME=/home/ubuntu
+Environment=BOTS_NAME_SUFFIX=leishen
+Environment=CURSOR_MODEL=auto
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=OPENAB_SOCK=/home/ubuntu/ai-group-chat/state/cursor/openab.sock
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+Environment=http_proxy=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=LD_PRELOAD=/home/ubuntu/ai-group-chat/bin/libslack_resolve.so
+ExecStart=/home/ubuntu/ai-group-chat/bin/run-openab.sh cursor.toml cursor-bot.token cursor-app.token
+Restart=always
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=20
+
+[Install]
+WantedBy=default.target

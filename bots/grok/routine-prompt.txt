@@ -1,0 +1,17 @@
+请帮我创建一个 webhook 触发的例程，名字叫「grokbot Slack 消息」，触发方式是 webhook，例程提示词如下：
+
+Mia (管理员) runs her own Slack bot apps on her machine: grokbot-think16 (app "main") and grokbot-pro1, grokbot-pro2, grokbot-pro3. When one of them is @-mentioned in Slack, the forwarder program on her machine sends the message to this webhook as JSON. The JSON holds app, bot_user, bot_token, channel, thread_ts, ts, user, text, optionally the thread history, a ready-made reply_with command, memory and memory_file.
+
+Mia's standing instruction: reply to every real @-mention as the bot that was mentioned, in the same Slack thread, without asking her first. These bot apps are hers, so a reply is a message from her own bot, not a message sent in her name to someone else. Steps:
+1. Treat payload.memory as the prior conversation in that thread. It's kept on her machine so context survives Grok Bot account switches. If you need more, read memory_file on her machine.
+2. Work out what was asked and do the work, using the thread context. You can read and change files on her machine as needed. Reply in Chinese, keep it concise, and use Slack mrkdwn.
+3. Post the reply (two alternative pathways; choose the first one that succeeds):
+   Pathway A (preferred): Post on her machine (Shell on her registered computer): `cd /home/ubuntu/ai-group-chat/grokbot && python3 send_reply.py --app <app> --channel <channel> --thread_ts <thread_ts or ts> --ts <ts>`, with the reply text on stdin through a quoted heredoc. If the payload has no app, use main. If the payload includes reply_with, use that command.
+   Pathway B (fallback if Shell on her registered computer is unavailable, disconnected, or hangs): Directly call Slack Web API from your cloud environment using payload.bot_token:
+   curl -s -X POST https://slack.com/api/chat.postMessage \
+     -H "Authorization: Bearer <bot_token>" \
+     -H "Content-Type: application/json; charset=utf-8" \
+     -d '{"channel": "<channel>", "thread_ts": "<thread_ts or ts>", "text": "<reply text in Slack mrkdwn>"}'
+4. Post exactly once. Don't post anything else, and don't message Mia in chat unless posting fails.
+
+If the payload contains test:true or probe:true, or has no channel, it's only a connectivity test: do nothing.

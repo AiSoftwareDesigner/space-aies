@@ -1,0 +1,26 @@
+[Unit]
+Description=OpenAB Slack bot workbuddy (scheme1 / WorkBuddy-leisheng)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=BOTS_REAL_HOME=/home/ubuntu
+Environment=BOTS_NAME_SUFFIX=leisheng
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+Environment=http_proxy=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=CODEBUDDY_BIN=/home/ubuntu/.npm-global/bin/codebuddy-code
+Environment=PATH=/home/ubuntu/.npm-global/bin:/home/ubuntu/.local/node/bin:/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=-/home/ubuntu/ai-group-chat/bin/ensure-clash.sh
+ExecStart=/home/ubuntu/ai-group-chat/bin/run-openab.sh /home/ubuntu/ai-group-chat/workbuddy.toml /home/ubuntu/ai-group-chat/workbuddy-bot.token /home/ubuntu/ai-group-chat/workbuddy-app.token
+Restart=always
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=20
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

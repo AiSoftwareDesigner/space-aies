@@ -1,0 +1,48 @@
+# Proactive Confusion-Anticipation Checklist (Grounded in Human Thinking Model)
+
+Run **every** codebase explanation, architecture diagram, or interactive 3D scene through this gate as a **skeptical senior engineer** BEFORE presenting it—so the human never has to point out missing business logic, inconsistent models, or fabricated call chains.
+
+---
+
+## Pillar 0 — 元思维与发布前挑剔自检（Human-Mindset Gate · Ship Nothing Without Passing All 5）
+- [ ] **Unique Business Logic Included (Non-Generic Coverage)**: If you hid the generic OS/driver-registration boilerplate, does the 3D explainer still capture **ALL unique core business workflows** of THIS repository (e.g., data/tensor pipeline, scheduling/queue engine, hardware/MMU/PM state machines, fault/recovery path, multi-tier SDK usage)?
+- [ ] **Organized by Human Curiosity Sequence ("按照人类提问逻辑排布")**: Does each view/tab answer a clear human question in natural progression (*Build layout -> End-to-end business dataflow -> Concurrency/HW internals -> Recursive structs -> Build provenance -> Per-file function mastery*), rather than blindly copying a fixed tab count from an unrelated repo?
+- [ ] **Interactive 3D Visual Primacy, In-Situ Labels & Cross-Project Grammar**: Is interactive 3D/visual diagramming the primary explanation medium (concise tables as index, zero prose walls), does every CS concept reuse our established canonical models so the reader pays zero legend re-learning cost, and does **every geometry node/branch carry clear inline identity+role labels** alongside an intact execution call-tree spine?
+- [ ] **Anti-Template-Projection & Pre-Draw 4-Question Check (Facts Drive UI, Never Vice Versa)**: Before laying out any diagram, did you verify from AST/Code-Graph + build files: (1) where runtime `PC` actually enters (`originKind`), (2) which edges are true transfers vs parallel siblings, (3) which statements execute in what source order, and (4) which interfaces/libraries are actually touched—keeping empty slots honestly empty rather than filling fake App/`.so`/VFS boxes?
+- [ ] **Cross-View Single-Truth Consistency ("全站跨视图零自相矛盾")**: Do ALL views (`Panorama Tabs` vs `Struct Tab` vs `Build Tab` vs `Per-File Workbench`) tell the **exact same truth** about entry triggers (`module_init` vs `probe` vs syscall), `.so` hops, and call edges?
+- [ ] **Software-Behavior Digital Twin ("闭卷看图反推测试")**: Hide the right-hand source code panel mentally on non-trivial beats—can an engineer still reconstruct every pool, slab object (`kzalloc`/`kasprintf`), directory/file/symlink (`ProcSysFsTree3D`), `gen_pool`/`sg_table` (`GenPoolMemory3D`), callback wiring (`KernelObjectLedger3D`), and default-visible runtime parameter purely from the 3D scene, without camera pan/zoom being reset on step/play (`t*UserCameraDirty`)?
+
+---
+
+## Pillar I — 宏观先立坐标（Macro Coordinate & Ownership Boundaries）
+- [ ] **Macro Big-Picture Narrative First**: Open every tab/section with a high-level summary explaining what the whole scene represents, why domains are partitioned, and who owns each region BEFORE inspecting individual boxes or lines.
+- [ ] **`Makefile` / Build & Boot Order (Compiled `.o` vs Gray Uncompiled Tree)**: Map real `Makefile` / `CMakeLists.txt` / `Kconfig` / active `defconfig` into a **collapsible directory `tree`** separating compiled `.o` targets (`built-in.a` / `vmlinux` / `.ko` / `.so`) from **muted-gray uncompiled siblings**, preserving exact link/init order.
+- [ ] **Git Provenance Split (`git diff` Verified)**: Explicitly distinguish **🐧 Upstream untouched (0 edits)** vs **🛠 Team-modified** vs **✨ Team-added** files from real repo history.
+- [ ] **Layer / Filesystem Ownership Split**: Separate static driver/VFS metadata (`dentry`+`inode` existing at 0 opens) from per-`open()` process handles (`struct file`) and anonymous pseudo-filesystems (`anon_inodefs`, zero `/dev` path).
+- [ ] **Cardinality (`1 : M : K`) & Board Grounding**: Quantify singletons (`1`), devices/queues (`M`), and per-call dynamic objects (`K`), anchored in real board DTS addresses and boot flow.
+
+---
+
+## Pillar II — 对比对照显本质（Contrastive Framing）
+- [ ] **Cross-Domain Complementarity**: Pair complementary structures side-by-side (`Domain A` has path/identity but lacks `ops` vs `Domain B` has `ops`/dispatch keys but lacks paths).
+- [ ] **Pre-Config Setup vs Per-Request Hot-Path Split**: Separate one-time init/probe/channel setup (which upstream options are clamped, auto-resolved, or static) from per-request/per-frame hot-path submission, queueing, and completion.
+- [ ] **Before vs After Runtime Delta**: Explicitly contrast state before vs after mutations (`T0` ID reservation empty lookup vs `T1` populated table + node; intermediate trampoline `ops` before vs replaced driver `ops` after `.open()`).
+- [ ] **Without-X vs With-X Motivation + Variants**: Show Before/After code rationale for non-obvious abstractions backed by verified callers, and distinguish shared multi-minor range registration vs per-instance registration.
+
+---
+
+## Pillar III — AST 实证底线 & 三界无断层闭环（Zero-Fabrication Origin & Tri-Plane Causality）
+- [ ] **AST Code-Graph First & Strict 6-Way `originKind` Separation**: Build a real local AST/Code-Graph (`clang.cindex` / Tree-sitter / Graphify + cross-package search) before drawing. Classify every chain accurately:
+  - `kernel_initcall` / `kernel_bus_probe` / `kernel_irq` / `kernel_internal` / `standalone` -> **ZERO `UserspaceCallTree3D`, ZERO `.so` links** (render authentic kernel/HW trigger or explicit `[0 AST callers]`).
+  - `userspace_to_kernel` / `userspace_sdk_chain` -> ONLY when real cross-repo callers exist; label userspace code **`SDK/源码调用树`** (never `内核调用树`) and mount kernel VFS/map racks ONLY on beats that genuinely invoke syscalls.
+- [ ] **Exact In-Function Sequence, Real Edges & Supported `ops` Only**: Never reorder lines inside a function, never synthesize `A -> B` direct arrows between unrelated sibling APIs (distinguish direct call vs callback table vs sibling call), and never depict unsupported hooks (like `.mmap` when `fops` defines none).
+- [ ] **All Affected Structures Tracked (`+ 创建 / ~ 修改 / - 销毁`) + 1:1 Code-Beat Sync (Zero Spoilers)**: Update 3D objects, pipes, struct diffs, and external OS monitor strictly **after** each highlighted `▶` C line executes (`alloc` before `register`, object create before `fd` export), with **zero `$ ...` CLI command strings** in `/dev · /sys · /proc` views.
+- [ ] **Unbroken Causality, True Caller Attribution & Decoded Indirections**: Start at `T0`, state explicitly what does NOT exist yet after `T0`, attribute resources to calling drivers (not just framework helpers), complete pointer write-backs & reverse teardown, trace indirect strings/macros, and attach non-null explanations to every cryptic symbol (`probes[255]`, runtime `(动态例)` numbers, asymmetric naming).
+- [ ] **End-to-End Action-to-Register Provenance & Causal Register Grouping**: For any driver/hardware stack, verify the true package coverage of existing Code-Graph/Graphify artifacts first (never assume sibling graphs cover the target module), trace a concrete upper-layer request end-to-end across every boundary down to MMIO/command-buffer writes and IRQ wakeup, and group programmed HW registers by **causal execution phase** (Discovery/Reset -> Static Channel/Bus/Tiling -> Per-Request Syntax -> 64-bit DMA Pointers -> Queue Opcodes -> Kick/Status/IRQ Clear), tying each register to its upper parameter/action source and verified `file:line`.
+
+---
+
+## Pillar IV — 微观全量不失真 & 图表交付（Lossless Detail + Visual Delivery）
+- [ ] **Dedicated All-Members 2-Col Resizable Struct View + Recursive Click-Expand**: Provide a dedicated Struct Tab (`StructTower3D` + `Struct2ColCard3D`) showing **ALL real declared members** in a draggable, corner-resizable **2-column table (`成员 | 说明与运行态值`)**, where clicking ANY nested struct/pointer recursively spawns all child members in the same 3D form.
+- [ ] **VSCode Single-File Workbench (`FileFunctionWorkbench3D`)**: Present Explorer as a collapsible nested directory **`tree` (`├─`/`└─`)** + Complete AST-verified **Function Outline** (`callers`/`callees` + chain groups) feeding ONE unified `A→B→C→D` arrow-jump 3D scene mounting only touched subsystems.
+- [ ] **Visual-First Delivery & Local Truth Links**: Lead every report with visuals/3D screenshots + compact Markdown tables; cite ONLY locally verified files, symbols, line numbers (`file://`), and post-edit check results.

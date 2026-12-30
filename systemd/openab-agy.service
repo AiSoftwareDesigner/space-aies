@@ -1,0 +1,23 @@
+[Unit]
+Description=OpenAB Slack bot agy (scheme1)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/data/home/ubuntu/openab-bots
+Environment=OPENAB_HOME=/data/home/ubuntu/openab-bots
+Environment=BOTS_REAL_HOME=/data/home/ubuntu
+Environment=BOTS_NAME_SUFFIX=leishen
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+Environment=PATH=/data/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+ExecStartPre=-/data/home/ubuntu/openab-bots/bin/ensure-clash.sh
+ExecStart=/data/home/ubuntu/openab-bots/bin/run-openab.sh /data/home/ubuntu/openab-bots/antigravity.toml /data/home/ubuntu/openab-bots/agy-bot.token /data/home/ubuntu/openab-bots/agy-app.token
+Restart=always
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=20
+PrivateTmp=yes
+
+[Install]
+WantedBy=default.target

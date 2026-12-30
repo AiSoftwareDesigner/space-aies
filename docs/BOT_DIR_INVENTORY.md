@@ -1,0 +1,348 @@
+# 各 bot 目录现状明细（重组前）
+
+## antigravity → `agy/`
+- `__pycache__/`
+- `accounts.py`
+- `accounts.py.bak-keepalive-20261028`
+- `add-account-bg.sh`
+- `add-account-remote.sh`
+- `add-account.sh`
+- `agy-login.sh`
+- `agy-login.sh.bak-20261026`
+- `agy_donut_profiles/`
+- `antigravity-add-account.desktop`
+- `app-data/`
+- `app_runtime.py`
+- `auto_add_account.py`
+- `auto_agy_login.py`
+- `auto_agy_login.py.bak-20261026`
+- `auto_agy_login.py.bak-20261026-125555`
+- `bin/`
+- `chrome-profiles/`
+- `chrome_profile.py`
+- `chrome_profile.py.bak-20261026`
+- `config.json`
+- `config.json.bak-20261027_155021`
+- `config.json.bak-acct15-20261105_183505`
+- `config.json.bak-del-invalid-20261103_142953`
+- `enroll_acct15_once.py`
+- `ensure_login_proxies.sh`
+- `ensure_login_proxies.sh.bak-iproyal-20261027-153317`
+- `ensure_login_proxies.sh.bak-launcher-20261027-1614`
+- `homes/`
+- `login_pty.py`
+- `login_pty.py.bak-20261017-1852`
+- `login_pty.py.bak-20261026`
+- `MEMORY.md`
+- `memory.py`
+- `model_policy.py`
+- `NEED_RELOGIN.md`
+- `NEED_RELOGIN.md.bak-20261027_155021`
+- `pool.py`
+- `pool.py.bak-20261026-1421`
+- `pool.py.bak-20261027-acct4hang`
+- `pool.py.bak-20261027-slackdeadlabel`
+- `project-roots/`
+- `README-zh.md`
+- `relogin-acct11.sh`
+- `relogin-acct11.sh.bak-20261026`
+- `relogin-acct8.sh`
+- `relogin-acct8.sh.bak-20261026`
+- `relogin-safe.sh`
+- `RESIDENTIAL_CF_WIRING.md`
+- `run_enroll_acct14.sh`
+- … +11
+
+## chatgpt-codex-new → `chatgpt-codex-new/`
+- `__pycache__/`
+- `accounts.py`
+- `app-data/`
+- `app_runtime.py`
+- `app_runtime.py.bak-rules-20261114-215719`
+- `bin/`
+- `chrome-profiles/`
+- `config.json`
+- `config.json.bak-dead-20261114121314`
+- `config.json.bak-dead-acct9-20261114120420`
+- `entries/`
+- `homes/`
+- `memory.py`
+- `pool.py`
+- `project-roots/`
+- `README.md`
+- `side_lane.py`
+- `state/`
+
+## chatgpt → `chatgpt/`
+- `.pytest_cache/`
+- `__pycache__/`
+- `accounts.py`
+- `accounts.py.bak-clearseed-20261027152827`
+- `accounts.py.bak-reconcile-20261027153022`
+- `batch_provision.log`
+- `batch_provision_official.py`
+- `batch_provision_official.py.bak-20261026-msflow`
+- `batch_provision_official.py.bak-20261026-routeerr`
+- `batch_provision_official.py.bak-20261026-serve`
+- `batch_provision_official.py.bak-20261026-wait`
+- `batch_provision_official.py.bak-20261027-emailfirst`
+- `batch_provision_official.py.bak-20261027-emailforce`
+- `batch_provision_official.py.bak-20261027-msnav`
+- `batch_provision_official.py.bak-20261027-mspwd`
+- `batch_provision_official.py.bak-20261027-thfix2`
+- `batch_provision_official.py.bak-20261027-userhero-142513`
+- `batch_provision_official.py.bak-clearseed-20261027152827`
+- `batch_provision_official.py.bak-phone-detect`
+- `batch_provision_official.py.bak-th-phone`
+- `bin/`
+- `chatgpt_donut_profiles/`
+- `CHATGPT_MEMORY.md`
+- `CHATGPT_MEMORY.md.bak-infuse-20261111-142811`
+- `CHATGPT_MEMORY.md.bak-infuse-20261111-142940`
+- `config.json`
+- `config.json.bak-20261025-2309-captain`
+- `config.json.bak-20261026-smoke`
+- `config.json.bak-20261109_223352`
+- `config.json.bak-20261112_135128`
+- `config.json.bak-before-dead-rm-20261027-122915`
+- `config.json.bak-before-kimberley-20261027`
+- `config.json.bak-before-ms06-dead-20261028-112657`
+- `config.json.bak-before-ms08-restore`
+- `config.json.bak-before-ms11-20261027-161119`
+- `config.json.bak-before-ms12-20261027-170008`
+- `config.json.bak-before-ms13-20261027-171134`
+- `config.json.bak-before-restore-acct2-5-20261028-114246`
+- `config.json.bak-before20-20261112_135127`
+- `config.json.bak-capacity-20261111-152447`
+- `config.json.bak-dead-20261114121314`
+- `config.json.bak-dead-acct9-20261114120420`
+- `config.json.bak-fix-20261111-144837`
+- `config.json.bak-ms12-1793091580`
+- `config.json.bak-p2-handoff-20261027-164051`
+- `config.json.bak-reason-20261112_160757`
+- `donut_app_profile_map.json`
+- `donut_app_profile_map.json.bak-before20-20261112_135127`
+- `homes/`
+- `memory.py`
+- … +17
+
+## claude → `claude/`
+- `__pycache__/`
+- `accounts.py`
+- `CLAUDE_MEMORY.md`
+- `config.json`
+- `config.json.bak-pt9u`
+- `config.json.bak.20261106-145405`
+- `config.json.bak.20261106-145836-baseurl`
+- `GATEWAY_QUOTA_NOTE.md`
+- `memory_sync.py`
+- `pool.py`
+- `pool.py.bak-verdict-20261026-125928`
+- `state/`
+- `tests/`
+
+## chatgptweb → `chatgptweb/`
+- `.bak-iso-20261111-120211/`
+- `.pytest_cache/`
+- `.venv-pw/`
+- `__pycache__/`
+- `ACCEPTANCE.md`
+- `accounts.py`
+- `acct2_conv_after.png`
+- `acct2_normal_result.png`
+- `add_app.sh`
+- `after_ask.png`
+- `agyreader.py`
+- `apps/`
+- `assets/`
+- `bin/`
+- `chatgptweb.py`
+- `chatgptweb_donut_profiles/`
+- `chatgptweb_donut_profiles.bak-home-20261105115225/`
+- `check_other_convs.py`
+- `config.json`
+- `config.json.bak-20261026`
+- `config.json.bak-20261102154937`
+- `conv_check.png`
+- `conv_error_inspect.png`
+- `conv_inspect.png`
+- `convs.py`
+- `create_leishen_app.py`
+- `current_state.png`
+- `debug_ask.py`
+- `dom_inspect.json`
+- `donut_app_profile_map.json`
+- `donut_runtime.py`
+- `donut_runtime.py.bak-slot-20261107-144637`
+- `dump_turn.py`
+- `files.py`
+- `find_stop_button.py`
+- `FIXLOG-20261101-region-false-alarm.md`
+- `gpool.py`
+- `gpool.py.bak-noopcut-20261028-101618`
+- `history_999.png`
+- `inject_sessions.py`
+- `inspect_dom.py`
+- `isolation/`
+- `login.log`
+- `login.sh`
+- `login_acct2.log`
+- `login_google.py`
+- `login_google.py.bak-20261028-153336`
+- `manifests/`
+- `measure_profile.py`
+- `MEMORY.md`
+- … +73
+
+## geminiweb → `geminiweb/`
+- `.bak-iso-20261111-115020/`
+- `.pytest_cache/`
+- `__pycache__/`
+- `accounts.py`
+- `add-account-bg.sh`
+- `add_app.sh`
+- `agyreader.py`
+- `agyreader.py.bak-20261017-1902`
+- `apps/`
+- `auto_login_google.py`
+- `auto_login_google.py.bak-20261101-2245`
+- `auto_login_google.py.bak-before-forcecheck`
+- `bin/`
+- `chromecookies.py`
+- `config.bak-perf10-20261028-124155`
+- `config.bak-perf13-20261028-125310`
+- `config.json`
+- `config.json.bak-0823`
+- `config.json.bak-121127`
+- `config.json.bak-20261017`
+- `config.json.bak-20261020-2145`
+- `config.json.bak-20261026`
+- `config.json.bak-20261026-e2e`
+- `config.json.bak-20261026-lat`
+- `config.json.bak-20261026-smoke`
+- `config.json.bak-20261102-012607`
+- `config.json.bak-20261102-115241`
+- `config.json.bak-20261102151257`
+- `config.json.bak-acct9-del-20261027-164039`
+- `config.json.bak-perf13d-20261028-125956`
+- `config.json.bak-perf13g-20261028-130704`
+- `config.json.bak-poc-20261113-210901`
+- `config.json.bak-reenable1-222325`
+- `config.json.bak-reenable6-221237`
+- `config.json.bak-warm1-20261112-141249`
+- `deploy/`
+- `dnsfix_proxy.py`
+- `donut_app_profile_map.json`
+- `donut_runtime.py`
+- `donut_runtime.py.bak-argv0-20261111-151435`
+- `donut_runtime.py.bak-from-chatgpt`
+- `donut_runtime.py.bak-keep-20261112-142626`
+- `donut_runtime.py.bak-paste-20261112-151417`
+- `donut_runtime.py.bak-slot-20261107-144637`
+- `donut_runtime.py.bak-usable-20261111-175211`
+- `files.py`
+- `files.py.bak-20261017-1256`
+- `files.py.bak-20261017-1826`
+- `files.py.bak-20261017-2019`
+- `files.py.bak-20261017-2045`
+- … +172
+
+## grokbot → `grokbot/`
+- `__pycache__/`
+- `accounts.json`
+- `accounts.json.bak`
+- `accounts.py`
+- `accounts.py.bak`
+- `add_app.sh`
+- `apps/`
+- `grokbot-app.token`
+- `grokbot-bot.token`
+- `manifests/`
+- `MEMORY.md`
+- `memory.py`
+- `pool.py`
+- `pool.py.bak`
+- `pool.py.bak-20261017-1204`
+- `README-zh.md`
+- `relay.log`
+- `relay.py`
+- `relay.py.bak-20261017`
+- `relay.py.bak-20261017-1238`
+- `relay.py.bak-20261017-1250`
+- `relay.py.bak-20261017-1310`
+- `relay.py.bak-20261017-1330`
+- `relay.py.bak-20261017-2040`
+- `relay.py.bak-20261018-1350`
+- `relay.py.bak-20261019-1121`
+- `relay.py.bak-20261020-task1`
+- `relay.py.bak-20261020213346`
+- `relay.py.bak-20261026`
+- `relay.py.bak-20261026-e2e`
+- `relay.py.bak.20261020_212214`
+- `routine-prompt.txt`
+- `send_reply.py`
+- `send_reply.py.bak-20261017-2040`
+- `send_reply.py.bak-20261018-1350`
+- `slack-manifest-grokbot.json`
+- `slackapi.py`
+- `slackapi.py.bak-proxy-resilience-20261028-154405`
+- `state/`
+- `tests/`
+- `webhook.json.example`
+- `webhook.json.migrated`
+
+## deepseekweb → `deepseekweb/`
+- `accounts.py`
+- `add_app.sh`
+- `agyreader.py`
+- `apps/`
+- `bin/`
+- `config.json`
+- `deepseekweb.py`
+- `files.py`
+- `gpool.py`
+- `import_chrome.py`
+- `login.sh`
+- `manifests/`
+- `MEMORY.md`
+- `memory.py`
+- `models.py`
+- `profiles/`
+- `relay.py`
+- `slackapi.py`
+- `slackapi.py.bak-proxy-resilience-20261028-154405`
+- `slackrich.py`
+- `solve_captcha_loop.py`
+- `state/`
+- `tests/`
+- `watch_login.py`
+- `web.py`
+
+## workbuddy → `workbuddy/`
+- `MEMORY.md`
+
+## cursor（散落，尚未收拢到单一目录）
+- `OK` `cursor.toml`
+- `OK` `cursor-bot.token`
+- `OK` `cursor-app.token`
+- `OK` `state/cursor`
+- `OK` `bin/cursor-acp.sh`
+- `OK` `bin/cursor_acp_retry.py`
+- `state/cursor/` 内: .cache, .config, .cursor, .npm, .openab, MEMORY.md, auth-sync-bak-20261026, extract_thread_memory.py, memory_sync.log, openab.sock
+
+## `.agents/skills/`（技能正本）
+- `account-pools/` SKILL.md=Y
+- `ai-director-storyboard/` SKILL.md=Y
+- `bot-qa-testing/` SKILL.md=Y
+- `browser-automation/` SKILL.md=Y
+- `captain-progress/` SKILL.md=Y
+- `captain-report/` SKILL.md=Y
+- `code-explainer-animation/` SKILL.md=Y
+- `code-explainer-strip-video/` SKILL.md=Y
+- `code-graph/` SKILL.md=Y
+- `code-to-animation-video/` SKILL.md=Y
+- `infra-hosts/` SKILL.md=Y
+- `memory-layout-format/` SKILL.md=Y
+- `multi-platform-video/` SKILL.md=Y
+- `team-debate-collab/` SKILL.md=Y
+

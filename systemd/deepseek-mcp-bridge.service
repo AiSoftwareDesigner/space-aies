@@ -1,0 +1,27 @@
+[Unit]
+Description=DeepSeek Web Multi-Channel FastMCP Bridge (:8797)
+After=network-online.target openab-dsh-gateway.service
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/home/ubuntu/ai-group-chat/mcp-bridge
+Environment=MCP_BRIDGE_PROVIDER=deepseek
+Environment=MCP_BRIDGE_STATE_DIR=/home/ubuntu/ai-group-chat/mcp-bridge/state-deepseek
+Environment=DEEPSEEKWEB_PROXY=http://127.0.0.1:7890
+Environment=DEEPSEEKWEB_BACKUP_PROXY=http://127.0.0.1:7890
+Environment=HTTP_PROXY=http://127.0.0.1:7890
+Environment=HTTPS_PROXY=http://127.0.0.1:7890
+Environment=NO_PROXY=127.0.0.1,localhost,100.64.0.10,100.64.0.11
+Environment=OPENAB_GATEWAY_URL=http://127.0.0.1:8791
+Environment=MCP_BRIDGE_HOST=127.0.0.1
+Environment=MCP_BRIDGE_PORT=8797
+Environment=MCP_BRIDGE_MAX_BROWSERS=3
+Environment=MCP_BRIDGE_MAX_TABS_PER_BROWSER=12
+Environment=MCP_BRIDGE_IDLE_TTL_SEC=300
+ExecStart=/usr/bin/python3 /home/ubuntu/ai-group-chat/mcp-bridge/server.py
+Restart=always
+RestartSec=5
+TimeoutStopSec=30
+
+[Install]
+WantedBy=default.target

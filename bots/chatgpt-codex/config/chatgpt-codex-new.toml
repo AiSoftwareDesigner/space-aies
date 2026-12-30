@@ -1,0 +1,35 @@
+# ChatGPT-Codex-New (forked from Antigravity bot; experiment)
+[slack]
+bot_token = "${SLACK_BOT_TOKEN}"
+app_token = "${SLACK_APP_TOKEN}"
+allow_all_channels = true
+allow_bot_messages = "mentions"
+allow_user_messages = "mentions"
+max_bot_turns = 10000
+assistant_mode = false
+streaming = true
+
+[agent]
+command = "/home/ubuntu/ai-group-chat/bin/chatgpt_codex_new_acp.py"
+args = []
+working_dir = "/home/ubuntu/ai-group-chat/workspace"
+
+[pool]
+# 最大消息数：AI Group Chat 最多同时处理多少条 Slack 消息串，每条消息串进入自己的 project。
+# 字段名 max_sessions 由程序固定识别，不能改名。
+max_sessions = 1024
+# 空闲进程回收时间；project 与会话都在磁盘上，回收后再次 @ 会在原 project 原会话续上。
+session_ttl_hours = 2
+# Adapters stop a turn after 10 min WITHOUT progress (BOTS_STALL_SEC) or at the 2 h cap
+# (BOTS_CAP_SEC=7200); this is only the outer safety net, kept above the cap.
+prompt_hard_timeout_secs = 7500
+
+[reactions]
+enabled = true
+
+[stt]
+# local whisper (bin/local_stt.py, openab-stt.service) - no external API, no key
+enabled = true
+api_key = "local"
+model = "whisper-small"
+base_url = "http://127.0.0.1:8791/v1"

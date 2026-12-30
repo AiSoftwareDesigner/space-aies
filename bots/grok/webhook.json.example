@@ -1,0 +1,4 @@
+{"pool": [
+ {"name": "main", "url": "https://<Grok Bot routine webhook URL>", "key": "<sender key>", "header": "Authorization", "enabled": true},
+ {"name": "backup1", "url": "https://<another routine webhook URL>", "key": "<sender key>", "header": "Authorization", "enabled": true}
+]}

@@ -1,0 +1,30 @@
+{
+  "strategy": "balance",
+  "model": "gpt-6-luna",
+  "reasoning": "low",
+  "quota_cooldown_min": 180,
+  "invalid_cooldown_min": 360,
+  "accounts": [],
+  "handoff": true,
+  "pool_policy": {
+    "quota_exhausted_stay_in_pool": true,
+    "only_account_deactivated_archives": true,
+    "need_reauth_keeps_homes_and_config": true,
+    "note": "HARD 2026-10-28 管理员确认: 额度用尽≠死号，禁止因 quota 剔除出池；account_deactivated 才归档；票废标需登录但不删除 homes/config。"
+  },
+  "model_ladder": [
+    "gpt-6-luna",
+    "gpt-6-astra",
+    "gpt-5.6-terra",
+    "gpt-5.4"
+  ],
+  "capacity_cooldown_min": 0,
+  "discovered_models": [
+    "gpt-6-luna",
+    "gpt-5.6-luna",
+    "gpt-reserve",
+    "gpt-5.6-terra",
+    "codex-auto-review"
+  ],
+  "discovered_models_at": 1797947292
+}

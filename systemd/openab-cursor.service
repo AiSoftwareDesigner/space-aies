@@ -1,0 +1,25 @@
+[Unit]
+Description=OpenAB Slack bot cursor (scheme1)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=OPENAB_HOME=/home/ubuntu/ai-group-chat
+Environment=BOTS_REAL_HOME=/home/ubuntu
+Environment=BOTS_NAME_SUFFIX=think16
+Environment=PATH=/home/ubuntu/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=BOTS_PROXY=http://127.0.0.1:7890
+Environment=http_proxy=http://127.0.0.1:7890
+Environment=https_proxy=http://127.0.0.1:7890
+Environment=LD_PRELOAD=/home/ubuntu/ai-group-chat/bin/libslack_resolve.so
+ExecStart=/home/ubuntu/ai-group-chat/bin/run-openab.sh /home/ubuntu/ai-group-chat/cursor.toml /home/ubuntu/ai-group-chat/cursor-bot.token /home/ubuntu/ai-group-chat/cursor-app.token
+Restart=always
+RestartSec=10
+KillMode=control-group
+TimeoutStopSec=20
+# Cursor keeps the default /tmp (its control socket /tmp/openab.sock).
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,15 @@
+[Unit]
+Description=OpenAB local whisper STT (key-free, 127.0.0.1:8791)
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+Type=simple
+WorkingDirectory=/home/ubuntu/ai-group-chat
+Environment=PATH=/home/ubuntu/.venvs/asr/bin:/home/linuxbrew/.linuxbrew/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/home/ubuntu/.venvs/asr/bin/python /home/ubuntu/ai-group-chat/bin/local_stt.py
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -46,8 +46,11 @@ if _THIS_UI_DIR not in sys.path:
 import cred_lookup as _cred_lookup  # noqa: E402
 import antigravity_plus as agy_plus  # noqa: E402
 import social_mobile_pool as social_mobile  # noqa: E402
+import seal_targets  # noqa: E402
+import x_account_pool as x_pool  # noqa: E402
 import scrcpy_bridge  # noqa: E402
 import bot_desktop_engine  # noqa: E402
+import freefall_desktop_bridge as ffb  # noqa: E402
 _SHARED_BOTS_DIR = str(Path(__file__).resolve().parent.parent / "bots/shared")
 if _SHARED_BOTS_DIR not in sys.path:
     sys.path.insert(0, _SHARED_BOTS_DIR)
@@ -90,6 +93,7 @@ POOL_ORDER = (
     "google-web",
     "google-media",
     "social-mobile",
+    "x",
     *FREE_GATEWAY_POOLS,
 )
 
@@ -105,6 +109,7 @@ POOL_META: dict[str, dict[str, Any]] = {
     "google-web": {"label": "Google AI Mode (+ :8798)", "kind": "web+mcp", "unit": "google-mcp-bridge.service", "forbidden_cmds": set()},
     "google-media": {"label": "Google 音视频与创作池", "kind": "web+media", "unit": "", "forbidden_cmds": set()},
     "social-mobile": {"label": "社交媒体手机池", "kind": "mobile+overlay", "unit": "docker-redroid", "forbidden_cmds": set()},
+    "x": {"label": "X (Twitter) 账号池", "kind": "social+dual-seal", "unit": "", "forbidden_cmds": set()},
     "aistudio": {"label": "Google AI Studio", "kind": "api+gateway", "unit": "free-pool-gateway.service", "forbidden_cmds": set()},
     "onemin": {"label": "1min.AI", "kind": "api+gateway", "unit": "free-pool-gateway.service", "forbidden_cmds": set()},
     "apinex": {"label": "APInex", "kind": "api+gateway", "unit": "free-pool-gateway.service", "forbidden_cmds": set()},
@@ -132,6 +137,7 @@ SAFE_POLICY_FIELDS: dict[str, tuple[str, ...]] = {
     "google-web": ("strategy", "quota_cooldown_min", "invalid_cooldown_min", "prefer_accounts"),
     "google-media": ("strategy", "prefer_accounts"),
     "social-mobile": ("max_hot", "max_warm", "gpu_mode", "fps"),
+    "x": ("auto_sleep_cloud_phone", "enforce_same_proxy", "exclusive_active_lock"),
     "aistudio": ("cooldown_sec", "max_concurrency", "daily_checkin"),
     "onemin": ("cooldown_sec", "max_concurrency", "daily_checkin"),
     "apinex": ("cooldown_sec", "max_concurrency", "daily_checkin"),
@@ -2509,8 +2515,10 @@ def _parse_agy_cli_error(err_txt: str) -> tuple[str, str, str]:
         return "INELIGIBLE", txt[:280], url
     if "subscription" in low:
         return "SUBSCRIPTION_REQUIRED", txt[:280], ""
-    if "invalid_grant" in low or "please sign in" in low:
+    if any(k in low for k in ("invalid_grant", "token has been expired or revoked", "refresh_token_invalidated", "token_revoked")):
         return "INVALID_GRANT", txt[:280], ""
+    if any(k in low for k in ("please sign in", "not logged in", "re-authenticate", "authentication required")):
+        return "CLI_TRANSIENT", txt[:280], ""
     return ("CLI_ERROR", txt[:280], url) if txt else ("", "", "")
 
 
@@ -2637,6 +2645,122 @@ def _run_agy_cli_isolated(
                 pass
 
 
+
+def _refresh_local_antigravity_token_if_needed(
+    doc: dict[str, Any],
+    *,
+    tok_path: Path | None,
+    proxy_url: str,
+    bots_proxy: str,
+) -> tuple[dict[str, Any], str, str]:
+    """In-memory-only emergency fallback when ECS sync could not refresh an expired token; never writes to Leishen token files (ECS is sole writer)."""
+    if not isinstance(doc, dict):
+        return doc, "", "invalid_doc"
+    tok_obj = doc.get("token") if isinstance(doc.get("token"), dict) else doc
+    at = str(tok_obj.get("access_token") or tok_obj.get("accessToken") or "").strip()
+    rt = str(tok_obj.get("refresh_token") or doc.get("refresh_token") or "").strip()
+    exp_ts = _agy_token_expiry_ts(doc)
+    now = int(time.time())
+    if at and exp_ts > now + 180:
+        return doc, "", "cached_fresh"
+    if not rt:
+        return doc, "", "no_refresh_token"
+    hc = _load_host_companion()
+    if hc is None or not hasattr(hc, "_AGY_OAUTH_CLIENTS"):
+        return doc, "", "no_host_companion"
+    try:
+        order = hc._resolve_agy_client_order(dict(tok_obj), doc)
+    except Exception:
+        order = ["antigravity_enterprise", "antigravity_unified"]
+
+    px_list = [p for p in dict.fromkeys([str(proxy_url or "").strip(), str(bots_proxy or "").strip()]) if p]
+    if not px_list:
+        px_list = [""]
+
+    invalid_clients = 0
+    tried_clients = 0
+    last_err = ""
+    for ck in order:
+        creds = hc._AGY_OAUTH_CLIENTS.get(ck)
+        if not isinstance(creds, dict):
+            continue
+        tried_clients += 1
+        form = urllib.parse.urlencode({
+            "client_id": creds["client_id"],
+            "client_secret": creds["client_secret"],
+            "refresh_token": rt,
+            "grant_type": "refresh_token",
+        }).encode("utf-8")
+        client_invalid = False
+        for px in px_list[:2]:
+            hd = [urllib.request.ProxyHandler({"http": px, "https": px})] if px else [urllib.request.ProxyHandler({})]
+            opener = urllib.request.build_opener(*hd)
+            req = urllib.request.Request(
+                "https://oauth2.googleapis.com/token",
+                data=form,
+                headers={"Content-Type": "application/x-www-form-urlencoded", "Connection": "close"},
+                method="POST",
+            )
+            try:
+                with opener.open(req, timeout=8.0) as resp:
+                    body = json.loads(resp.read().decode("utf-8", errors="replace"))
+            except urllib.error.HTTPError as he:
+                eb = he.read().decode("utf-8", errors="replace")
+                low_eb = eb.lower()
+                last_err = f"HTTP {he.code}: {eb[:180]}"
+                if "unauthorized_client" in low_eb or "invalid_client" in low_eb:
+                    client_invalid = True
+                    break
+                if he.code in (400, 401) and any(
+                    k in low_eb for k in ("invalid_grant", "token has been expired or revoked", "token_revoked", "refresh_token_invalidated")
+                ):
+                    client_invalid = True
+                    break
+                continue
+            except Exception as exc:
+                last_err = str(exc)
+                continue
+
+            new_at = str((body or {}).get("access_token") or "").strip()
+            if not new_at:
+                last_err = "missing_access_token_in_oauth_response"
+                continue
+            exp_in = int(body.get("expires_in") or 3599)
+            new_exp_ts = int(time.time()) + exp_in
+            new_exp_iso = datetime.fromtimestamp(new_exp_ts, tz=timezone.utc).isoformat().replace("+00:00", "Z")
+            new_doc = dict(doc)
+            if isinstance(doc.get("token"), dict):
+                new_tok = dict(tok_obj)
+                new_tok["access_token"] = new_at
+                new_tok["refresh_token"] = str(body.get("refresh_token") or rt)
+                new_tok["token_type"] = str(body.get("token_type") or new_tok.get("token_type") or "Bearer")
+                new_tok["expiry"] = new_exp_iso
+                new_tok["expires_in"] = exp_in
+                new_doc["token"] = new_tok
+            else:
+                new_doc["access_token"] = new_at
+                new_doc["refresh_token"] = str(body.get("refresh_token") or rt)
+                new_doc["expiry"] = new_exp_iso
+                new_doc["expiry_timestamp"] = new_exp_ts
+                new_doc["expires_in"] = exp_in
+            new_doc["oauth_client_key"] = ck
+            if ck == "antigravity_unified" or bool(doc.get("unified")):
+                new_doc["unified"] = True
+                new_doc["auth_method"] = "consumer"
+            if body.get("id_token"):
+                new_doc["id_token"] = str(body["id_token"])
+            new_doc["last_refresh"] = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
+
+            # Keep Leishen strictly pull-only (ECS /opt/agy-pool is sole writer): return refreshed token in memory only for tmp_home probing.
+            return new_doc, "", "refreshed_in_memory"
+        if client_invalid:
+            invalid_clients += 1
+
+    if tried_clients > 0 and invalid_clients >= tried_clients and "invalid_grant" in last_err.lower():
+        return doc, "INVALID_GRANT", last_err[:240]
+    return doc, "", f"transient:{last_err[:160]}"
+
+
 def _probe_single_antigravity_quota(
     root: Path,
     bot_dir: Path,
@@ -2689,8 +2813,34 @@ def _probe_single_antigravity_quota(
         out_cap["quota_updated_at"] = time.time()
         return {"account": name, "email": email, "ok": False, "skipped": True, "cap": out_cap, "error_code": "INVALID_GRANT", "error_message": out_cap["quota_error_message"]}
 
+    bots_proxy = os.environ.get("BOTS_PROXY") or os.environ.get("HTTPS_PROXY") or "http://127.0.0.1:7890"
     if not skip_ecs_refresh and not using_cockpit_tok and (not background or cur_st not in INVALID_STATES):
         doc = _ensure_antigravity_ecs_fresh_token(bot_dir, name, doc) or doc
+    doc, local_oauth_err, local_oauth_msg = _refresh_local_antigravity_token_if_needed(
+        doc,
+        tok_path=None,
+        proxy_url=proxy_url,
+        bots_proxy=bots_proxy,
+    )
+    if local_oauth_err == "INVALID_GRANT":
+        out_cap = dict(prev_cap) if isinstance(prev_cap, dict) else {}
+        out_cap["email"] = email or str(out_cap.get("email") or "")
+        out_cap["enabled"] = bool(acct_cfg.get("enabled", True))
+        out_cap["quota_error_code"] = "INVALID_GRANT"
+        out_cap["quota_error_message"] = local_oauth_msg[:240]
+        out_cap["oauth_refresh_dead"] = True
+        out_cap.pop("quota_groups", None)
+        out_cap.pop("quota_summary", None)
+        out_cap["quota_stale"] = False
+        out_cap["quota_updated_at"] = time.time()
+        return {
+            "account": name,
+            "email": email,
+            "ok": False,
+            "cap": out_cap,
+            "error_code": "INVALID_GRANT",
+            "error_message": out_cap["quota_error_message"],
+        }
     tok_obj = doc.get("token") if isinstance(doc.get("token"), dict) else doc
     at = str(tok_obj.get("access_token") or tok_obj.get("accessToken") or "").strip()
     if not at:
@@ -2702,7 +2852,6 @@ def _probe_single_antigravity_quota(
     cli_models_found: list[str] = []
     cli_model_labels: dict[str, str] = {}
     cli_err_code, cli_err_msg, cli_url = "", "", ""
-    bots_proxy = os.environ.get("BOTS_PROXY") or os.environ.get("HTTPS_PROXY") or "http://127.0.0.1:7890"
     is_uni = bool(
         isinstance(doc, dict)
         and (
@@ -2720,25 +2869,20 @@ def _probe_single_antigravity_quota(
             iso_cache_dir = iso_gem_dir / "cache"
             iso_cli_dir.mkdir(parents=True, exist_ok=True)
             iso_cache_dir.mkdir(parents=True, exist_ok=True)
-            if tok_path.is_file() and not using_cockpit_tok and skip_ecs_refresh:
-                tok_raw = tok_path.read_text(encoding="utf-8", errors="replace")
-            elif tok_path.is_file() and not using_cockpit_tok and doc is None:
-                tok_raw = tok_path.read_text(encoding="utf-8", errors="replace")
-            else:
-                tok_raw = json.dumps(doc, ensure_ascii=False)
+            tok_raw = json.dumps(doc, ensure_ascii=False) if isinstance(doc, dict) else tok_path.read_text(encoding="utf-8", errors="replace")
             iso_tok = iso_cli_dir / "antigravity-oauth-token"
             iso_tok.write_text(tok_raw, encoding="utf-8")
-            os.chmod(iso_tok, 0o444)
+            os.chmod(iso_tok, 0o600)
             jetski_tok = iso_gem_dir / "jetski-standalone-oauth-token"
             jetski_tok.write_text(tok_raw, encoding="utf-8")
-            os.chmod(jetski_tok, 0o444)
+            os.chmod(jetski_tok, 0o600)
             if is_uni:
                 for up in (
                     iso_cli_dir / "antigravity-oauth-token-unified",
                     iso_gem_dir / "jetski-standalone-oauth-token-unified",
                 ):
                     up.write_text(tok_raw, encoding="utf-8")
-                    os.chmod(up, 0o444)
+                    os.chmod(up, 0o600)
                 for sp, sval in (
                     (iso_cli_dir / "antigravity-oauth-token-unified-session", "1"),
                     (iso_gem_dir / "jetski-standalone-oauth-token-unified-session", "1"),
@@ -3156,6 +3300,7 @@ def _probe_single_antigravity_quota(
         out_cap["account_ineligible"] = False
         out_cap["tos_banned"] = False
         out_cap["subscription_required"] = False
+        out_cap.pop("oauth_refresh_dead", None)
 
     if not out_cap.get("verified_at"):
         out_cap["verified_at"] = now_ts
@@ -4645,22 +4790,91 @@ def _match_active_info(pool: str, root: Path, apps_snap: dict[str, Any] | None =
             apps_snap = _cached_inspect_all_local_apps().get("apps") or {}
     cfg = load_json(_pool_cfg_path(root, pool), {})
     st_doc = load_json(root / "bots" / pool / "state/accounts-status.json", {})
-    cfg_active = str(cfg.get("active") or st_doc.get("current") or "").strip()
+    cfg_accounts = [a for a in (cfg.get("accounts") or []) if isinstance(a, dict) and a.get("name")]
+    cfg_names = {str(a.get("name") or "").strip() for a in cfg_accounts}
+    raw_cfg_active = str(cfg.get("active") or st_doc.get("current") or "").strip()
+    cfg_active = raw_cfg_active if (not cfg_names or raw_cfg_active in cfg_names) else ""
     prefer = [str(x).strip() for x in (cfg.get("prefer_accounts") or []) if str(x).strip()]
+    valid_prefer = [x for x in prefer if (not cfg_names or x in cfg_names)]
 
     app_state = dict(apps_snap.get(pool) or {})
     if pool in WEB_BRIDGE_META:
-        active_web = cfg_active or (prefer[0] if prefer else "")
+        active_web = cfg_active or (valid_prefer[0] if valid_prefer else "")
         return {
             "pool": pool,
             "active_account": active_web,
             "email": "",
-            "prefer_first": prefer[0] if prefer else "",
+            "prefer_first": valid_prefer[0] if valid_prefer else "",
             "logged_in": bool(active_web),
         }
+
+    def _find_by_email(target_email: Any) -> str:
+        if not target_email:
+            return ""
+        for a in cfg_accounts:
+            if _emails_match(a.get("email"), target_email):
+                return str(a.get("name") or "")
+        return ""
+
+    resolved_active = cfg_active
+    if pool == "antigravity":
+        matched = (
+            _find_by_email(app_state.get("cli_email"))
+            or _find_by_email(app_state.get("ide_email"))
+            or _find_by_email(app_state.get("email"))
+        )
+        if not matched and (app_state.get("cli_email") or app_state.get("ide_email") or app_state.get("email")):
+            try:
+                matched = agy_plus.resolve_account_by_identity(
+                    root,
+                    email=str(app_state.get("cli_email") or app_state.get("ide_email") or app_state.get("email") or ""),
+                ) or ""
+            except Exception:
+                matched = ""
+        if app_state.get("installed"):
+            resolved_active = matched
+        elif matched:
+            resolved_active = matched
+    elif pool == "workbuddy":
+        if app_state.get("logged_in") and app_state.get("email"):
+            resolved_active = _find_by_email(app_state.get("email")) or cfg_active
+    elif pool == "chatgpt":
+        matched = _find_by_email(app_state.get("email"))
+        if not matched and app_state.get("account_id"):
+            for a in cfg_accounts:
+                if str(a.get("account_id") or "") == str(app_state.get("account_id") or ""):
+                    matched = str(a.get("name") or "")
+                    break
+        if matched:
+            resolved_active = matched
+        elif app_state.get("auth_mode") == "apikey":
+            resolved_active = ""
+    elif pool == "claude":
+        matched = ""
+        if app_state.get("key_sha8"):
+            for a in cfg_accounts:
+                k = str(a.get("key") or "")
+                if k and hashlib.sha256(k.encode("utf-8")).hexdigest()[:8] == app_state.get("key_sha8"):
+                    matched = str(a.get("name") or "")
+                    break
+        if not matched and app_state.get("oauth_email"):
+            matched = _find_by_email(app_state.get("oauth_email"))
+        if matched:
+            resolved_active = matched
+        elif app_state.get("key_sha8"):
+            resolved_active = ""
+    elif pool == "cursor":
+        matched = _find_by_email(app_state.get("email"))
+        if not matched and app_state.get("auth_id"):
+            for a in cfg_accounts:
+                if str(a.get("auth_id") or "") == str(app_state.get("auth_id") or ""):
+                    matched = str(a.get("name") or "")
+                    break
+        resolved_active = matched or str(app_state.get("email") or "") or cfg_active
+
     return {
         "pool": pool,
-        "active_account": cfg_active,
+        "active_account": resolved_active,
         **app_state,
     }
 
@@ -5519,6 +5733,8 @@ def read_pool_detail(
         return _summarize_cursor_pool(root, apps_snap=apps_snap)
     if pool == "social-mobile":
         return social_mobile.read_social_pool_detail(root, probe=probe, lite=lite, include_seal=include_seal)
+    if pool == "x":
+        return x_pool.read_x_pool_detail(root, probe=probe, lite=lite, include_seal=include_seal)
 
     now = time.time()
     bot_dir = root / "bots" / pool
@@ -6032,6 +6248,8 @@ def read_pool_detail(
             "display_name": str(acct_cfg.get("display_name") or ""),
             "cockpit_id": str(acct_cfg.get("cockpit_id") or ""),
             "plan": str((wb_cr or {}).get("tier") or acct_cfg.get("plan") or cap.get("tier") or ""),
+            "account_tier_type": agy_plus.classify_account_tier(cap) if pool == "antigravity" else "",
+            "account_tier_label": agy_plus.TIER_LABELS.get(agy_plus.classify_account_tier(cap), "") if pool == "antigravity" else "",
             "model": str(acct_cfg.get("model") or ""),
             "base_url": str(acct_cfg.get("base_url") or ""),
             "proxy_port": proxy_port,
@@ -6353,20 +6571,33 @@ def read_pool_detail(
         apps_snap = {} if pool in WEB_BRIDGE_META else (_cached_inspect_all_local_apps().get("apps") or {})
     live_app = apps_snap.get(pool) or {}
     acct_cfg_map = {str(a.get("name")): a for a in (cfg.get("accounts") or []) if isinstance(a, dict) and a.get("name")}
-    prefer_first = str((cfg.get("prefer_accounts") or [""])[0] or "")
+    row_names_set = {str(r.get("name") or "") for r in rows}
+    valid_active_acct = active_acct if active_acct in row_names_set else ""
+    prefer_first_raw = str((cfg.get("prefer_accounts") or [""])[0] or "")
+    prefer_first = prefer_first_raw if prefer_first_raw in row_names_set else ""
+    wb_live_email_matched = bool(
+        pool == "workbuddy"
+        and live_app.get("logged_in")
+        and live_app.get("email")
+        and any(_emails_match(live_app.get("email"), r.get("email")) for r in rows)
+    )
+    resolved_active_acct = ""
     for r in rows:
         nm = str(r.get("name") or "")
         em = str(r.get("email") or "")
         acfg = acct_cfg_map.get(nm) or {}
         srv_act = False
         if pool == "workbuddy":
-            srv_act = bool((active_acct and active_acct == nm) or _emails_match(live_app.get("email"), em))
+            if wb_live_email_matched:
+                srv_act = _emails_match(live_app.get("email"), em)
+            else:
+                srv_act = bool((valid_active_acct and valid_active_acct == nm) or _emails_match(live_app.get("email"), em))
         elif pool == "chatgpt":
             aid = str(acfg.get("account_id") or "")
             srv_act = bool(
                 _emails_match(live_app.get("email"), em)
                 or (aid and live_app.get("account_id") and aid == live_app.get("account_id"))
-                or (not live_app.get("email") and active_acct == nm)
+                or (not live_app.get("email") and live_app.get("auth_mode") != "apikey" and valid_active_acct == nm)
             )
         elif pool == "claude":
             k = str(acfg.get("key") or "")
@@ -6374,21 +6605,31 @@ def read_pool_detail(
             srv_act = bool(
                 (k_sha8 and live_app.get("key_sha8") and k_sha8 == live_app.get("key_sha8"))
                 or _emails_match(live_app.get("oauth_email"), em)
-                or (not live_app.get("key_sha8") and active_acct == nm)
+                or (not live_app.get("key_sha8") and valid_active_acct == nm)
             )
         elif pool == "antigravity":
             cli_m = _emails_match(live_app.get("cli_email"), em)
             ide_m = _emails_match(live_app.get("ide_email"), em)
-            r["server_cli_active"] = cli_m or (not live_app.get("cli_email") and active_acct == nm)
-            r["server_ide_active"] = ide_m
+            # Only fall back to stored state when host app inspection was unavailable
+            r["server_cli_active"] = bool(cli_m or (not live_app.get("installed") and not live_app.get("cli_email") and valid_active_acct == nm))
+            r["server_ide_active"] = bool(ide_m)
             srv_act = bool(r["server_cli_active"] or ide_m)
         elif pool in WEB_BRIDGE_META:
-            srv_act = bool((active_acct and active_acct == nm) or (not active_acct and prefer_first == nm))
+            srv_act = bool((valid_active_acct and valid_active_acct == nm) or (not valid_active_acct and prefer_first == nm))
         else:
-            srv_act = bool(active_acct and active_acct == nm)
+            srv_act = bool(valid_active_acct and valid_active_acct == nm)
         r["server_active"] = srv_act
-        if srv_act:
-            r["active"] = True
+        r["active"] = srv_act
+        if srv_act and not resolved_active_acct:
+            resolved_active_acct = nm
+    if pool == "antigravity":
+        cli_row = next((str(r.get("name") or "") for r in rows if r.get("server_cli_active")), "")
+        ide_row = next((str(r.get("name") or "") for r in rows if r.get("server_ide_active")), "")
+        resolved_active_acct = cli_row or ide_row
+    elif pool in WEB_BRIDGE_META:
+        resolved_active_acct = valid_active_acct or prefer_first
+    elif pool not in ("workbuddy", "chatgpt", "claude"):
+        resolved_active_acct = resolved_active_acct or valid_active_acct
 
     _group_rank = {"valid": 0, "limited": 1, "invalid": 2, "disabled": 3}
     rows.sort(key=lambda r: (_group_rank.get(r.get("group"), 9), natural_sort_key(r.get("name"))))
@@ -6459,7 +6700,7 @@ def read_pool_detail(
         extra["leases"] = leases_doc.get("leases") or {}
         extra["shared_quota_clusters"] = shared_clusters
         if not lite:
-            extra["custom_groups"] = agy_plus.load_groups(root)
+            extra["custom_groups"] = agy_plus.load_groups(root, valid_names=row_names_set)
             extra["recycle_bin_count"] = len(agy_plus.list_recycle_bin(root))
             extra["automation"] = agy_plus.load_automation_config(root)
             extra["smart_router"] = agy_plus.rank_smart_candidates(root)
@@ -6647,7 +6888,7 @@ def read_pool_detail(
         "label": POOL_META[pool]["label"],
         "kind": POOL_META[pool]["kind"],
         "unit": POOL_META[pool]["unit"],
-        "active": active_acct,
+        "active": resolved_active_acct,
         "summary": counts,
         "policy": redact_obj(policy),
         "editable_policy_fields": list(SAFE_POLICY_FIELDS.get(pool, ())),
@@ -7905,6 +8146,24 @@ def list_all_pools(root: Path, summary_only: bool = False) -> list[dict[str, Any
                 "bridge_online": detail.get("extra", {}).get("bridge_health", {}).get("online"),
                 "bridge_avail": detail.get("extra", {}).get("bridge_health", {}).get("available_accounts_count"),
                 "social_runtime": detail.get("extra", {}).get("social_runtime"),
+                "x_stats": detail.get("extra", {}).get("x_stats"),
+                "active_server": {
+                    k: (detail.get("extra", {}).get("active_server") or {}).get(k)
+                    for k in ("active_account", "logged_in", "email", "ide_email", "cli_email", "auth_mode", "mode", "model", "base_url", "key_mask")
+                    if (detail.get("extra", {}).get("active_server") or {}).get(k) not in (None, "")
+                } if detail.get("extra", {}).get("active_server") else None,
+                "auto_switch_active": (
+                    lambda st: {
+                        "account": str(st.get("active_account") or ""),
+                        "email": str(st.get("active_email") or ""),
+                        "updated_at": int(st.get("updated_at") or 0),
+                    } if isinstance(st, dict) and (st.get("active_account") or st.get("active_email")) else None
+                )(agy_plus.load_auto_switch_status(root)) if pool == "antigravity" else None,
+                "email_map": {
+                    str(r.get("email") or "").strip().lower(): str(r.get("name") or "")
+                    for r in (detail.get("accounts") or [])
+                    if isinstance(r, dict) and r.get("email") and r.get("email") != "-" and r.get("name")
+                } if pool in ("antigravity", "workbuddy", "chatgpt", "claude", "cursor") else None,
             },
         }
 
@@ -8004,6 +8263,8 @@ async def mutate_pool_account(root: Path, pool: str, acct_name: str, action: str
         raise PermissionError(f"Action '{action}' is forbidden for {pool} pool on PC")
     if pool == "social-mobile":
         return await asyncio.to_thread(social_mobile.mutate_social_account, root, acct_name, action)
+    if pool == "x":
+        return await asyncio.to_thread(x_pool.mutate_x_account, root, acct_name, action)
     if action not in ("enable", "disable", "reset", "use", "reconcile", "probe", "check", "ban_provider", "unban_provider"):
         raise ValueError(f"Unknown action: {action}")
     if action == "ban_provider":
@@ -9130,7 +9391,7 @@ def reset_relogin_jobs() -> None:
 # Account lifecycle: add / login / delete (add + remove functionality)
 # ---------------------------------------------------------------------------
 ACCOUNT_MANAGE_POOLS = {
-    "antigravity", "chatgpt-web", "gemini-web", "deepseek-web", "google-web", "google-media", "social-mobile", "workbuddy", "chatgpt", "claude", "cursor", *FREE_GATEWAY_POOLS,
+    "antigravity", "chatgpt-web", "gemini-web", "deepseek-web", "google-web", "google-media", "social-mobile", "x", "workbuddy", "chatgpt", "claude", "cursor", *FREE_GATEWAY_POOLS,
 }
 LOGIN_METHODS: dict[str, dict[str, str]] = {
     "aistudio": {"auto": "auto_login.py (Sealed Gmail -> AI Studio Key)", "interactive": "auto_login.py --headful --wait-manual"},
@@ -9146,6 +9407,7 @@ LOGIN_METHODS: dict[str, dict[str, str]] = {
     "google-web": {"auto": "auto_login.py (Sync Gemini / OAuth)", "interactive": "login.sh"},
     "google-media": {"auto": "auto_login.py (Flow/Colab OAuth)", "interactive": "login.sh"},
     "social-mobile": {"auto": "social_mobile_pool (OverlayFS+tproxy)", "interactive": "Redroid 隔离手机桌面"},
+    "x": {"auto": "双端固化 (主机 Chrome + 手机 Redroid/真机)", "interactive": "当前页内嵌远程登录"},
     "workbuddy": {"local_oauth": "WorkBuddy OAuth 跳转", "auto": "ai-vault add --login --headless", "interactive": "ai-vault add --login"},
     "chatgpt": {"auto": "bin/auto_add_and_seed.py (OAuth -> ECS)", "interactive": "bin/auto_add_and_seed.py --headful"},
     "claude": {"auto": "claude_login.py (Key/OAuth Verify)", "interactive": "claude auth login"},
@@ -9332,6 +9594,23 @@ def add_pool_account(
     """Append or update an account across any of the 9 pools, persisting credentials safely."""
     if pool not in ACCOUNT_MANAGE_POOLS:
         raise ValueError(f"Pool '{pool}' does not support adding accounts")
+    if pool == "x":
+        return x_pool.add_x_account(
+            root,
+            name=str(name or "").strip(),
+            handle=str(extra.get("handle") or extra.get("user") or "").strip(),
+            email=str(email or "").strip(),
+            source=str(extra.get("source") or "password_2fa").strip(),
+            password=str(extra.get("password") or "").strip(),
+            totp_secret=str(extra.get("totp_secret") or "").strip(),
+            auth_token=str(extra.get("auth_token") or "").strip(),
+            ct0=str(extra.get("ct0") or "").strip(),
+            note=str(note or "").strip(),
+            proxy_port=int(extra.get("proxy_port") or 0),
+            proxy_node=str(extra.get("proxy_node") or "").strip(),
+            device_template=str(extra.get("device_template") or "").strip(),
+            seal_host_id=str(extra.get("seal_host_id") or "").strip(),
+        )
     if pool == "social-mobile":
         return social_mobile.add_social_account(
             root,
@@ -9696,6 +9975,8 @@ def delete_pool_account(root: Path, pool: str, acct_name: str, purge: bool = Fal
         return agy_plus.soft_delete_account(root, acct_name, reason="ui_delete")
     if pool == "social-mobile":
         return social_mobile.delete_social_account(root, acct_name, purge=purge)
+    if pool == "x":
+        return x_pool.delete_x_account(root, acct_name, purge=purge)
     cfg_path = _pool_cfg_path(root, pool)
     cfg = load_json(cfg_path, {})
     accounts = cfg.get("accounts") or []
@@ -10360,6 +10641,8 @@ def _resolve_pool_account_and_cred(root: Path, pool: str, acct_name: str) -> tup
 
 def get_account_credentials(root: Path, pool: str, acct_name: str, now: float | None = None) -> dict[str, Any]:
     """Return account login metadata + server-side live TOTP code (never returns plaintext password or TOTP seed)."""
+    if pool == "x":
+        return x_pool.get_x_account_credentials(root, acct_name, now=now)
     acct_cfg, final_email, cred = _resolve_pool_account_and_cred(root, pool, acct_name)
     username = (
         (cred.get("raw_email") if cred else "")
@@ -10394,6 +10677,8 @@ def get_account_credentials(root: Path, pool: str, acct_name: str, now: float | 
 
 def reveal_account_password(root: Path, pool: str, acct_name: str) -> dict[str, Any]:
     """Explicitly reveal password/API key for one account and record audit log (never returns TOTP seed)."""
+    if pool == "x":
+        return x_pool.reveal_x_account_credentials(root, acct_name)
     acct_cfg, final_email, cred = _resolve_pool_account_and_cred(root, pool, acct_name)
     pw_val = ((cred.get("password") or cred.get("password_alt") or cred.get("email_password")) if cred else "") or (str(acct_cfg.get("key") or "") if pool == "claude" else "")
     if not pw_val:
@@ -15357,20 +15642,33 @@ def _android_cdp_inject_and_navigate(
 ) -> int:
     _run_adb_sync(
         adb_bin,
+        ["-s", serial, "shell", "input keyevent 224; wm dismiss-keyguard 2>/dev/null; input swipe 1 1 1 2 40"],
+        timeout=5.0,
+    )
+    _run_adb_sync(
+        adb_bin,
         ["-s", serial, "shell", f"printf '%s\n' {shlex.quote(MOBILE_CHROME_CMDLINE)} > /data/local/tmp/chrome-command-line && chmod 644 /data/local/tmp/chrome-command-line"],
         timeout=6.0,
     )
     rc_sock, out_sock = _run_adb_sync(adb_bin, ["-s", serial, "shell", "cat /proc/net/unix | grep chrome_devtools_remote"], timeout=5.0)
     if rc_sock != 0 or "chrome_devtools_remote" not in (out_sock or ""):
+        # CRITICAL: Force-stop any Chrome instance launched before chrome-command-line (e.g. FirstRunActivity)
+        _run_adb_sync(adb_bin, ["-s", serial, "shell", "am", "force-stop", "org.chromium.chrome"], timeout=6.0)
+        time.sleep(0.4)
+        _run_adb_sync(
+            adb_bin,
+            ["-s", serial, "shell", f"printf '%s\n' {shlex.quote(MOBILE_CHROME_CMDLINE)} > /data/local/tmp/chrome-command-line && chmod 644 /data/local/tmp/chrome-command-line"],
+            timeout=6.0,
+        )
         _run_adb_sync(adb_bin, ["-s", serial, "shell", "am", "start", "-n", MOBILE_CHROME_ACTIVITY, "-d", "about:blank"], timeout=10.0)
-        deadline = time.time() + 10.0
+        deadline = time.time() + 15.0
         while time.time() < deadline:
-            time.sleep(0.8)
+            time.sleep(0.6)
             rc_s2, out_s2 = _run_adb_sync(adb_bin, ["-s", serial, "shell", "cat /proc/net/unix | grep chrome_devtools_remote"], timeout=4.0)
             if rc_s2 == 0 and "chrome_devtools_remote" in (out_s2 or ""):
                 break
         else:
-            raise RuntimeError("手机 Chrome DevTools 接口未就绪，请先重试启动极简手机")
+            raise RuntimeError("手机 Chrome DevTools 接口未就绪，请重试")
 
     with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe_sock:
         probe_sock.bind(("127.0.0.1", 0))
@@ -16116,7 +16414,7 @@ def android_recovery_launch_app(
     elif app_key == "add_google_account":
         if not status.get("gms_installed"):
             raise RuntimeError("Google Play 服务 (com.google.android.gms) 未安装在当前容器镜像中")
-        cmd = ["-s", serial, "shell", "am", "start", "-n", "com.google.android.gms/.auth.uiflows.addaccount.AccountIntroActivity"]
+        cmd = ["-s", serial, "shell", "am", "start", "-a", "android.settings.ADD_ACCOUNT_SETTINGS", "--esa", "account_types", "com.google"]
     elif app_key == "play_store":
         cmd = ["-s", serial, "shell", "am", "start", "-a", "android.intent.action.MAIN", "-c", "android.intent.category.LAUNCHER", "-p", "com.android.vending"]
     else:
@@ -17372,6 +17670,36 @@ def _list_x11_windows(display: str) -> list[dict[str, str]]:
 _ANDROID_INFO_CACHE: dict[str, Any] = {"ts": 0.0, "data": {}}
 _EMULATOR_TARGETS_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
 _PHONE_TARGETS_CACHE: dict[str, Any] = {"ts": 0.0, "data": []}
+_MOBILE_BG_REFRESH_LOCK = threading.Lock()
+_MOBILE_BG_REFRESH_STATE: dict[str, Any] = {"busy": False}
+
+
+def _trigger_mobile_caches_bg_refresh(root: Path) -> threading.Event | None:
+    done_evt = threading.Event()
+    with _MOBILE_BG_REFRESH_LOCK:
+        if _MOBILE_BG_REFRESH_STATE["busy"]:
+            return None
+        _MOBILE_BG_REFRESH_STATE["busy"] = True
+
+    def _worker() -> None:
+        try:
+            _EMULATOR_TARGETS_CACHE["data"] = social_mobile.list_active_emulator_targets(root)
+            _EMULATOR_TARGETS_CACHE["ts"] = time.monotonic()
+            _PHONE_TARGETS_CACHE["data"] = scrcpy_bridge.list_active_phone_targets(root)
+            _PHONE_TARGETS_CACHE["ts"] = time.monotonic()
+            emu_d = android_recovery_status(root)
+            now_w = time.monotonic()
+            _ANDROID_INFO_CACHE["data"] = emu_d
+            _ANDROID_INFO_CACHE["ts"] = now_w
+        except Exception:
+            pass
+        finally:
+            with _MOBILE_BG_REFRESH_LOCK:
+                _MOBILE_BG_REFRESH_STATE["busy"] = False
+            done_evt.set()
+
+    threading.Thread(target=_worker, name="agui-mobile-info-bg", daemon=True).start()
+    return done_evt
 _X11_WIN_INFO_CACHE: dict[str, tuple[float, list[dict[str, str]], dict[str, str]]] = {}
 _X11_FRAME_MICRO_CACHE: dict[tuple[str, int, int], tuple[float, dict[str, Any]]] = {}
 
@@ -17392,12 +17720,35 @@ def _spawn_detached_desktop_browser(cmd: list[str], env: dict[str, str], *, deta
 def remote_desktop_info(root: Path, *, target: str = "recovery") -> dict[str, Any]:
     t = _normalize_remote_target(target)
     now_m = time.monotonic()
-    if t == "emulator" or not _ANDROID_INFO_CACHE["data"] or (now_m - float(_ANDROID_INFO_CACHE["ts"])) >= 15.0:
-        emu = android_recovery_status(root)
-        _ANDROID_INFO_CACHE["ts"] = now_m
-        _ANDROID_INFO_CACHE["data"] = emu
+    is_mobile_t = (t == "emulator" or t.startswith("emulator:") or t.startswith("phone:"))
+    if is_mobile_t:
+        if t == "emulator" or not _ANDROID_INFO_CACHE["data"] or (now_m - float(_ANDROID_INFO_CACHE["ts"])) >= 12.0:
+            emu = android_recovery_status(root)
+            _ANDROID_INFO_CACHE["ts"] = now_m
+            _ANDROID_INFO_CACHE["data"] = emu
+        else:
+            emu = _ANDROID_INFO_CACHE["data"]
+        phone_ttl = 3.0 if t.startswith("phone:") else 10.0
+        if not _PHONE_TARGETS_CACHE["ts"] or (now_m - float(_PHONE_TARGETS_CACHE["ts"])) >= phone_ttl:
+            _PHONE_TARGETS_CACHE["data"] = scrcpy_bridge.list_active_phone_targets(root)
+            _PHONE_TARGETS_CACHE["ts"] = now_m
+        emu_ttl = 4.0 if t.startswith("emulator:") else 12.0
+        if not _EMULATOR_TARGETS_CACHE["ts"] or (now_m - float(_EMULATOR_TARGETS_CACHE["ts"])) >= emu_ttl:
+            _EMULATOR_TARGETS_CACHE["data"] = social_mobile.list_active_emulator_targets(root)
+            _EMULATOR_TARGETS_CACHE["ts"] = now_m
     else:
-        emu = _ANDROID_INFO_CACHE["data"]
+        cold = not _ANDROID_INFO_CACHE["ts"]
+        stale = (
+            cold
+            or (now_m - float(_ANDROID_INFO_CACHE["ts"])) >= 20.0
+            or (now_m - float(_PHONE_TARGETS_CACHE["ts"])) >= 15.0
+            or (now_m - float(_EMULATOR_TARGETS_CACHE["ts"])) >= 18.0
+        )
+        if stale:
+            evt = _trigger_mobile_caches_bg_refresh(root)
+            if cold and evt is not None:
+                evt.wait(timeout=0.06)
+        emu = _ANDROID_INFO_CACHE["data"] or {}
     emu_online = bool(emu.get("emulator_online"))
     emu_serial = str(emu.get("device_serial") or "emulator-5554")
     if t.startswith("emulator:"):
@@ -17412,15 +17763,7 @@ def remote_desktop_info(root: Path, *, target: str = "recovery") -> dict[str, An
                 emu_serial = s_ser
             except Exception:
                 emu_serial = ""
-    phone_ttl = 3.0 if t.startswith("phone:") else 10.0
-    if not _PHONE_TARGETS_CACHE["ts"] or (now_m - float(_PHONE_TARGETS_CACHE["ts"])) >= phone_ttl:
-        _PHONE_TARGETS_CACHE["data"] = scrcpy_bridge.list_active_phone_targets(root)
-        _PHONE_TARGETS_CACHE["ts"] = now_m
     phone_targets = _PHONE_TARGETS_CACHE["data"]
-    emu_ttl = 4.0 if t.startswith("emulator:") else 12.0
-    if not _EMULATOR_TARGETS_CACHE["ts"] or (now_m - float(_EMULATOR_TARGETS_CACHE["ts"])) >= emu_ttl:
-        _EMULATOR_TARGETS_CACHE["data"] = social_mobile.list_active_emulator_targets(root)
-        _EMULATOR_TARGETS_CACHE["ts"] = now_m
     emu_targets_list = _EMULATOR_TARGETS_CACHE["data"]
     phone_online = False
     phone_serial = ""
@@ -17623,6 +17966,38 @@ def _grab_x11_jpeg(
     return res_frame
 
 
+_EMULATOR_WAKE_TS_LOCK = threading.Lock()
+_EMULATOR_LAST_WAKE_TS: dict[str, float] = {}
+
+
+def _maybe_wake_blank_emulator(adb_bin: str, serial: str, env: dict[str, str]) -> bool:
+    now = time.monotonic()
+    with _EMULATOR_WAKE_TS_LOCK:
+        last = _EMULATOR_LAST_WAKE_TS.get(serial, 0.0)
+        if now - last < 15.0:
+            return False
+        _EMULATOR_LAST_WAKE_TS[serial] = now
+    try:
+        subprocess.run(
+            [
+                adb_bin,
+                "-s",
+                serial,
+                "shell",
+                "input keyevent 224; wm dismiss-keyguard 2>/dev/null; input swipe 1 1 1 2 40",
+            ],
+            env=env,
+            timeout=4,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
+        time.sleep(0.55)
+        return True
+    except Exception:
+        return False
+
+
 def _grab_emulator_jpeg(
     root: Path,
     *,
@@ -17640,8 +18015,14 @@ def _grab_emulator_jpeg(
     q = max(40, min(int(quality), 92))
     sc = max(0.5, min(float(scale or 1.0), 1.0))
 
+    wake_attempted = False
     try:
-        raw = subprocess.check_output([adb_bin, "-s", serial, "exec-out", "screencap"], env=env, timeout=8)
+        raw = subprocess.check_output(
+            [adb_bin, "-s", serial, "exec-out", "screencap"],
+            env=env,
+            timeout=4,
+            stdin=subprocess.DEVNULL,
+        )
         if len(raw) >= 16:
             dw, dh = struct.unpack("<II", raw[:8])
             pixel_bytes = dw * dh * 4
@@ -17651,7 +18032,16 @@ def _grab_emulator_jpeg(
                 target_h = max(2, int(round(dh * (target_w / float(dw)))))
                 raw_sig = hashlib.blake2b(memoryview(raw)[offset : offset + pixel_bytes], digest_size=12).hexdigest()
                 state_hash = f"{raw_sig}:{q}:{target_w}x{target_h}"
-                if prev_hash and state_hash == prev_hash:
+                import cv2
+                import numpy as np
+
+                rgba = np.frombuffer(raw, dtype=np.uint8, count=pixel_bytes, offset=offset).reshape(dh, dw, 4)
+                is_blank = int(rgba[:, :, :3].max()) == 0
+                if is_blank:
+                    if _maybe_wake_blank_emulator(adb_bin, serial, env):
+                        wake_attempted = True
+                        raise RuntimeError("emulator_blank_waking")
+                elif prev_hash and state_hash == prev_hash:
                     return {
                         "unchanged": True,
                         "raw_hash": state_hash,
@@ -17663,10 +18053,6 @@ def _grab_emulator_jpeg(
                         "target": target,
                         "serial": serial,
                     }
-                import cv2
-                import numpy as np
-
-                rgba = np.frombuffer(raw, dtype=np.uint8, count=pixel_bytes, offset=offset).reshape(dh, dw, 4)
                 bgr = cv2.cvtColor(rgba, cv2.COLOR_RGBA2BGR)
                 resized = cv2.resize(bgr, (target_w, target_h), interpolation=cv2.INTER_AREA)
                 ok, enc = cv2.imencode(".jpg", resized, [int(cv2.IMWRITE_JPEG_QUALITY), q])
@@ -17687,15 +18073,31 @@ def _grab_emulator_jpeg(
 
     from PIL import Image
 
-    raw_png = subprocess.check_output([adb_bin, "-s", serial, "exec-out", "screencap", "-p"], env=env, timeout=8)
+    raw_png = subprocess.check_output(
+        [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+        env=env,
+        timeout=5,
+        stdin=subprocess.DEVNULL,
+    )
     img = Image.open(io.BytesIO(raw_png)).convert("RGB")
+    is_blank_png = max(hi for _, hi in img.getextrema()) == 0
+    if is_blank_png and not wake_attempted:
+        if _maybe_wake_blank_emulator(adb_bin, serial, env):
+            raw_png = subprocess.check_output(
+                [adb_bin, "-s", serial, "exec-out", "screencap", "-p"],
+                env=env,
+                timeout=5,
+                stdin=subprocess.DEVNULL,
+            )
+            img = Image.open(io.BytesIO(raw_png)).convert("RGB")
+            is_blank_png = max(hi for _, hi in img.getextrema()) == 0
     dw, dh = img.size
     max_w = min(540, max(270, int(round(540 * sc))))
     img.thumbnail((max_w, 960))
     w, h = img.size
     raw_sig = hashlib.blake2b(raw_png[::64], digest_size=12).hexdigest()
     state_hash = f"{raw_sig}:{q}:{w}x{h}"
-    if prev_hash and state_hash == prev_hash:
+    if (not is_blank_png) and prev_hash and state_hash == prev_hash:
         return {
             "unchanged": True,
             "raw_hash": state_hash,
@@ -17780,6 +18182,7 @@ _BROWSER_KEY_TO_ADB = {
     "Back": "4",
     "Escape": "4",
     "Home": "3",
+    "AppSwitch": "187",
     "Tab": "61",
     "Delete": "112",
     "ArrowUp": "19",
@@ -17891,10 +18294,13 @@ def _xtest_pointer(display: str, ev_type: str, x: int, y: int, *, button: int = 
             try:
                 d = _get_xlib_display(display)
                 root_win = d.screen().root
-                root_win.warp_pointer(x, y)
+                ix, iy = int(x), int(y)
+                xtest.fake_input(d, X.MotionNotify, 0, X.CurrentTime, X.NONE, ix, iy)
+                root_win.warp_pointer(ix, iy)
                 if ev_type == "mousemove":
                     d.sync()
                     return True
+                d.flush()
                 if ev_type == "wheel":
                     btn = 5 if delta_y > 0 else 4
                     for _ in range(3):
@@ -17968,6 +18374,160 @@ def _x11_set_clipboard(display: str, text: str) -> bool:
     return cp.returncode == 0
 
 
+
+
+_AUTO_FREEFALL_SKIP_KEYWORDS: tuple[str, ...] = (
+    "短信验证码",
+    "手机号验证",
+    "Wrong code",
+    "动态码不匹配",
+    "缺少 Google 密码",
+    "未保存密码",
+    "二维码",
+    "扫码",
+)
+
+
+def get_remote_desktop_freefall_status(*, target: str = "", job_id: str = "") -> dict[str, Any]:
+    jid = str(job_id or "").strip()
+    if jid:
+        job = ffb.get_freefall_job(jid)
+        if job is None:
+            return {"ok": False, "error": f"Unknown Freefall job_id: {jid}"}
+        return {"ok": True, "job": job}
+    t_norm = ""
+    if str(target or "").strip():
+        try:
+            t_norm = _normalize_remote_target(target)
+        except Exception:
+            t_norm = str(target or "").strip()
+    return {
+        "ok": True,
+        "brain": ffb.brain_reachable(),
+        "auto_enabled": os.environ.get("AGUI_AUTO_FREEFALL", "1") != "0",
+        "jobs": ffb.list_freefall_jobs(target=t_norm, limit=25),
+    }
+
+
+def run_remote_desktop_freefall(
+    root: Path,
+    target: str = "recovery",
+    payload: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    body = dict(payload or {})
+    t = _normalize_remote_target(target or body.get("target") or "recovery")
+    if t.startswith("bot:"):
+        return bot_desktop_engine.remote_target_freefall(t, body)
+
+    ff_mode = str(body.get("freefall_mode") or body.get("mode") or "drive").strip().lower()
+    if ff_mode not in ("dry-run", "guide", "drive"):
+        ff_mode = "drive"
+    prompt = str(body.get("prompt") or body.get("text") or "").strip()
+    timeout_sec = max(8.0, min(float(body.get("timeout_sec") or 45.0), 180.0))
+    run_async = bool(body.get("async"))
+    reason_code = str(body.get("reason_code") or "")
+    context_hint = str(body.get("context_hint") or "")
+    auto_approve = bool(body.get("auto_approve_confirmations", True))
+
+    if t == "recovery":
+        ensure_recovery_display()
+
+    def _cap() -> dict[str, Any]:
+        return capture_remote_frame(root, t, quality=78, scale=1.0, prev_hash="")
+
+    def _disp(ev: dict[str, Any]) -> dict[str, Any]:
+        return dispatch_remote_input(root, t, ev)
+
+    runner_kwargs: dict[str, Any] = {
+        "capture_fn": _cap,
+        "dispatch_fn": _disp,
+        "open_url_fn": None,
+        "mode": ff_mode,
+        "timeout_sec": timeout_sec,
+        "auto_approve_confirmations": auto_approve,
+        "reason_code": reason_code,
+        "context_hint": context_hint,
+    }
+    if run_async:
+        return ffb.start_background_freefall_job(
+            target_label=t,
+            prompt=prompt,
+            runner_kwargs=runner_kwargs,
+        )
+    return ffb.run_freefall_virtual_session_sync(
+        target_label=t,
+        prompt=prompt,
+        **runner_kwargs,
+    )
+
+
+def _maybe_trigger_auto_freefall_for_handoff(holder_rec: dict[str, Any]) -> None:
+    if os.environ.get("AGUI_AUTO_FREEFALL", "1") == "0":
+        return
+    if str(holder_rec.get("handoff_phase") or "") != "waiting_human":
+        return
+    reason_txt = str(holder_rec.get("reason") or "").strip()
+    if ffb.is_captcha_blocked_context(reason_txt):
+        return
+    if any(k.lower() in reason_txt.lower() for k in _AUTO_FREEFALL_SKIP_KEYWORDS):
+        return
+    if holder_rec.get("_ff_auto_busy"):
+        return
+    cnt = int(holder_rec.get("_ff_auto_count") or 0)
+    last_ts = float(holder_rec.get("_ff_auto_ts") or 0.0)
+    last_rs = str(holder_rec.get("_ff_auto_reason") or "")
+    now = time.time()
+    if cnt >= 2:
+        return
+    if cnt > 0 and reason_txt == last_rs and (now - last_ts) < 15.0:
+        return
+
+    holder_rec["_ff_auto_busy"] = True
+    holder_rec["_ff_auto_count"] = cnt + 1
+    holder_rec["_ff_auto_ts"] = now
+    holder_rec["_ff_auto_reason"] = reason_txt
+    tid = str(holder_rec.get("ticket_id") or "")
+    eff_target = str(holder_rec.get("target") or "recovery")
+    acct = str(holder_rec.get("account") or "")
+    email = str(holder_rec.get("email") or "")
+    pool = str(holder_rec.get("pool") or "")
+
+    def _bg_auto_ff() -> None:
+        try:
+            time.sleep(1.2)
+            with _COORD_LOCK:
+                cur = _COORD_HOLDERS.get(tid)
+                if not cur or str(cur.get("handoff_phase") or "") != "waiting_human":
+                    return
+            acct_hint = f" Target account/email: {email or acct}." if (email or acct) else ""
+            pool_hint = f" Platform/pool: {pool}." if pool else ""
+            prompt = (
+                "Inspect this virtual desktop browser and complete the pending confirmation, account selection, "
+                "OAuth Authorize/Allow/Continue/Next/Agree button, or blocking modal dialog so login/verification can proceed."
+                + pool_hint
+                + acct_hint
+            )
+            root_dir = Path(__file__).resolve().parent.parent
+            run_remote_desktop_freefall(
+                root_dir,
+                eff_target,
+                {
+                    "prompt": prompt,
+                    "context_hint": reason_txt,
+                    "timeout_sec": 38.0,
+                },
+            )
+        except Exception:
+            pass
+        finally:
+            with _COORD_LOCK:
+                cur2 = _COORD_HOLDERS.get(tid)
+                if cur2 is not None:
+                    cur2["_ff_auto_busy"] = False
+
+    threading.Thread(target=_bg_auto_ff, name=f"auto-ff-handoff-{tid[:8]}", daemon=True).start()
+
+
 def dispatch_remote_input(root: Path, target: str, event: dict[str, Any]) -> dict[str, Any]:
     t = _normalize_remote_target(target)
     if t.startswith("phone:"):
@@ -18038,11 +18598,10 @@ def dispatch_remote_input(root: Path, target: str, event: dict[str, Any]) -> dic
 
     # X11 target (:98 recovery, :0 display0, or lease-bound vdesk:<num>:<token>)
     display, _vdesk_owner = _resolve_x11_target_display(t, require_active_lease=True)
-    if ev_type != "mousemove":
-        for _mk in [kk for kk in list(_X11_FRAME_MICRO_CACHE.keys()) if isinstance(kk, tuple) and kk and kk[0] == display]:
-            _X11_FRAME_MICRO_CACHE.pop(_mk, None)
-        if ev_type in ("focus_window", "mousedown", "mouseup", "click", "dblclick"):
-            _X11_WIN_INFO_CACHE.pop(display, None)
+    for _mk in [kk for kk in list(_X11_FRAME_MICRO_CACHE.keys()) if isinstance(kk, tuple) and kk and kk[0] == display]:
+        _X11_FRAME_MICRO_CACHE.pop(_mk, None)
+    if ev_type in ("focus_window", "mousedown", "mouseup", "click", "dblclick"):
+        _X11_WIN_INFO_CACHE.pop(display, None)
     if not _x11_socket_ready(display):
         if t == "recovery":
             ensure_recovery_display()
@@ -19012,6 +19571,20 @@ def open_pool_account_on_desktop(root: Path, pool: str, acct: str, payload: dict
         raise ValueError(f"Unsupported pool: {pool}")
     if not ACCT_NAME_RE.match(acct):
         raise ValueError(f"Invalid account name: {acct}")
+    if pool == "x":
+        body = payload if isinstance(payload, dict) else {}
+        tk = str(body.get("target_kind") or "host").strip().lower()
+        ti = str(body.get("target_id") or ("leishen" if tk == "host" else "cloud:isolated")).strip()
+        res = x_pool.start_x_seal_session(root, acct, target_kind=tk, target_id=ti)
+        sess = res.get("session") or {}
+        return {
+            "ok": True,
+            "pool": pool,
+            "account": acct,
+            "target": str(sess.get("viewer_target") or "recovery"),
+            "attached": True,
+            "session": sess,
+        }
     if pool == "social-mobile":
         res = social_mobile.launch_social_slot(root, acct, install_app=True, open_app=True)
         return {
@@ -21224,6 +21797,8 @@ def update_recovery_handoff_holder(
             lv["account"] = target["account"]
             lv["email"] = target["email"]
             lv["pool"] = target["pool"]
+        if target in _COORD_HOLDERS.values() and target.get("handoff_phase") == "waiting_human":
+            _maybe_trigger_auto_freefall_for_handoff(target)
 
 
 def _cached_x98_windows(*, force: bool = False) -> list[dict[str, str]]:
@@ -21577,7 +22152,7 @@ def _run_pool_slot_oauth_login(
             cmd.append("--headful")
         if wait_manual:
             cmd.append("--wait-manual")
-    elif pool in ("google-web", "google-media", "social-mobile") and (bot_dir / "auto_login.py").is_file():
+    elif pool in ("google-web", "google-media", "social-mobile", "x") and (bot_dir / "auto_login.py").is_file():
         cmd = [sys.executable, str(bot_dir / "auto_login.py"), "--acct", slot, "--timeout", str(script_timeout)]
         if email:
             cmd += ["--email", email]
@@ -24693,7 +25268,63 @@ def start_import_sealed_gmails_job(root: Path, pool: str, payload: dict[str, Any
     sub_platform = str(payload.get("sub_platform") or "").strip().lower() if pool == "google-media" else ""
     handoff_timeout_sec = max(60, int(payload.get("handoff_timeout_sec") or DEFAULT_HANDOFF_COUNTDOWN_SEC))
 
+    replace_existing = bool(payload.get("replace_existing", True))
+    replaced_jids: list[str] = []
+    if replace_existing and (accounts or emails):
+        want_slots = {str(a).strip() for a in (accounts or []) if str(a).strip()}
+        want_emails = {_canonical_email(str(e))[0] for e in (emails or []) if _canonical_email(str(e))[0]}
+        candidates: list[tuple[str, set[str]]] = []
+        with _SEALED_IMPORT_LOCK:
+            for oj_id, oj in list(_SEALED_IMPORT_JOBS.items()):
+                if oj.get("status") != "running" or str(oj.get("pool") or "") != pool:
+                    continue
+                if str(oj.get("handoff_phase") or "") == "saving":
+                    continue
+                oj_slots: set[str] = set()
+                for sk in (oj.get("current_account"), oj.get("handoff_account")):
+                    sv = str(sk or "").strip()
+                    if sv:
+                        oj_slots.add(sv)
+                if len(oj.get("accounts") or []) == 1:
+                    sv = str(oj["accounts"][0] or "").strip()
+                    if sv:
+                        oj_slots.add(sv)
+                oj_emails: set[str] = set()
+                for ek in (oj.get("current_email"), oj.get("handoff_email")):
+                    ce_v = _canonical_email(str(ek or ""))[0]
+                    if ce_v:
+                        oj_emails.add(ce_v)
+                if len(oj.get("emails") or []) == 1:
+                    ce_v = _canonical_email(str(oj["emails"][0] or ""))[0]
+                    if ce_v:
+                        oj_emails.add(ce_v)
+                if (want_slots and (want_slots & oj_slots)) or (want_emails and (want_emails & oj_emails)):
+                    candidates.append((oj_id, want_slots | oj_slots))
+        for old_jid, match_slots in candidates:
+            try:
+                cancel_import_sealed_gmails_job(old_jid)
+                replaced_jids.append(old_jid)
+            except Exception:
+                continue
+            dl_wait = time.time() + 5.0
+            while time.time() < dl_wait:
+                with _SEALED_IMPORT_LOCK:
+                    oj_now = _SEALED_IMPORT_JOBS.get(old_jid)
+                    still_run = bool(oj_now and oj_now.get("status") == "running")
+                prof_busy = False
+                for ms in match_slots:
+                    pdir_m = _pool_profile_dir(root, pool, ms)
+                    if pdir_m.exists() and gsv._active_chrome_owns_profile(pdir_m):
+                        prof_busy = True
+                        break
+                if not still_run and not prof_busy:
+                    break
+                time.sleep(0.15)
+
     job_id = f"pool-gsync-{int(time.time())}-{uuid.uuid4().hex[:6]}"
+    init_logs = [f"[{time.strftime('%H:%M:%S')}] 开始向 {pool} 导入已固化 Gmail 并验证登录..."]
+    for _rjid in replaced_jids:
+        init_logs.append(f"[{time.strftime('%H:%M:%S')}] ♻ 已自动终止并回收同账号旧会话 ({_rjid})，正在全新启动...")
     job: dict[str, Any] = {
         "job_id": job_id,
         "pool": pool,
@@ -24707,7 +25338,7 @@ def start_import_sealed_gmails_job(root: Path, pool: str, payload: dict[str, Any
         "failed_count": 0,
         "error_count": 0,
         "failed_items": [],
-        "logs": [f"[{time.strftime('%H:%M:%S')}] 开始向 {pool} 导入已固化 Gmail 并验证登录..."],
+        "logs": init_logs,
         "result": None,
         "error": "",
         "current_index": 0,
@@ -24911,7 +25542,7 @@ def start_import_sealed_gmails_job(root: Path, pool: str, payload: dict[str, Any
                     pass
 
     threading.Thread(target=_runner, name=f"pool-gsync-{pool}-{job_id[-6:]}", daemon=True).start()
-    return {"ok": True, "job": get_import_sealed_gmails_job(job_id)["job"]}
+    return {"ok": True, "job": get_import_sealed_gmails_job(job_id)["job"], "replaced_jobs": replaced_jids}
 
 
 def get_import_sealed_gmails_job(job_id: str) -> dict[str, Any]:
@@ -24929,6 +25560,30 @@ def get_import_sealed_gmails_job(job_id: str) -> dict[str, Any]:
     if safe_j.get("status") == "running" or safe_j.get("handoff_required"):
         safe_j["handoff_queue"] = get_recovery_handoff_snapshot(for_job_id=safe_j["job_id"])
     return {"ok": True, "job": safe_j}
+
+
+def list_active_import_sealed_gmails_jobs(pool: str = "") -> dict[str, Any]:
+    want_pool = str(pool or "").strip()
+    now_i = int(time.time())
+    items: list[dict[str, Any]] = []
+    with _SEALED_IMPORT_LOCK:
+        for j in _SEALED_IMPORT_JOBS.values():
+            if j.get("status") != "running":
+                continue
+            if want_pool and str(j.get("pool") or "") != want_pool:
+                continue
+            safe_j = {k: v for k, v in j.items() if not str(k).startswith("_")}
+            safe_j["logs"] = list(j.get("logs") or [])
+            safe_j["failed_items"] = list(j.get("failed_items") or [])
+            items.append(safe_j)
+    for safe_j in items:
+        if safe_j.get("handoff_required") and int(safe_j.get("handoff_deadline_at") or 0) > 0:
+            safe_j["handoff_remaining_sec"] = max(0, int(safe_j["handoff_deadline_at"]) - now_i)
+        else:
+            safe_j["handoff_remaining_sec"] = 0
+        safe_j["handoff_queue"] = get_recovery_handoff_snapshot(for_job_id=safe_j["job_id"])
+    items.sort(key=lambda x: int(x.get("started_at") or 0), reverse=True)
+    return {"ok": True, "pool": want_pool, "jobs": items}
 
 
 def execute_import_sealed_gmails_handoff_action(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -25109,6 +25764,9 @@ def cancel_import_sealed_gmails_job(job_id: str) -> dict[str, Any]:
         if isinstance(cur_meta, dict) and cur_meta.get("stop_event") is not None:
             cur_meta["stop_event"].set()
         flow_id = str(j.get("_active_login_flow_id") or "")
+        j_pool = str(j.get("pool") or "")
+        j_acct = str(j.get("current_account") or j.get("handoff_account") or "")
+        j_tgt = str(j.get("handoff_target") or "")
         root_p = j.get("_root_dir") or Path(__file__).resolve().parent.parent
         proc_holder = j.get("_proc_holder") or {}
         proc = proc_holder.get("proc")
@@ -25117,12 +25775,26 @@ def cancel_import_sealed_gmails_job(job_id: str) -> dict[str, Any]:
         j["logs"].append(f"[{time.strftime('%H:%M:%S')}] 用户已取消当前导入/接管流程...")
     with _COORD_COND:
         _COORD_COND.notify_all()
-    if flow_id:
-        try:
-            import desktop_login_flow as _dlf  # type: ignore
-            _dlf.action_login_flow(root_p, flow_id, {"kind": "cancel"}, pools_mod=sys.modules[__name__])
-        except Exception:
-            pass
+    try:
+        import desktop_login_flow as _dlf  # type: ignore
+        flow_ids_to_cancel: list[str] = []
+        if flow_id:
+            flow_ids_to_cancel.append(flow_id)
+        with _dlf._FLOW_LOCK:
+            for _fid_k, _fl in _dlf._FLOWS.items():
+                if _fl.get("state") in _dlf.TERMINAL_FLOW_STATES or _fl.get("_torn_down"):
+                    continue
+                same_slot = bool(j_pool and j_acct and str(_fl.get("pool") or "") == j_pool and str(_fl.get("account") or "") == j_acct)
+                same_vdesk = bool(j_tgt and j_tgt.startswith("vdesk:") and str(_fl.get("target") or "") == j_tgt)
+                if (same_slot or same_vdesk) and _fid_k not in flow_ids_to_cancel:
+                    flow_ids_to_cancel.append(str(_fid_k))
+        for _cfid in flow_ids_to_cancel:
+            try:
+                _dlf.action_login_flow(root_p, _cfid, {"kind": "cancel"}, pools_mod=sys.modules[__name__])
+            except Exception:
+                pass
+    except Exception:
+        pass
     if proc is not None and proc.poll() is None:
         try:
             os.killpg(proc.pid, _signal.SIGTERM)

@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
   ChevronDown, Eye, EyeOff, Globe, Keyboard, Laptop, Layers, Maximize2, Minimize2,
-  Monitor, Pause, Play, RefreshCw, Search, Send, Server, Smartphone, Terminal, X,
+  Monitor, Pause, Play, RefreshCw, Search, Send, Server, Smartphone, Sparkles, Terminal, X, Zap,
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import BotAvatar from './BotAvatar';
@@ -32,9 +32,13 @@ export default function RemoteDesktopViewer({
   hideTargetBar = false,
   lockedTarget = false,
   fillHeight = false,
+  embedMode = 'default',
+  onApiReady = null,
+  onStatusChange = null,
   onTargetChange,
   onClose,
 }) {
+  const isPhoneEmbed = embedMode === 'phone';
   const [curTarget, setCurTarget] = useState(target);
   const [presetKey, setPresetKey] = useState(QUALITY_PRESETS[defaultPreset] ? defaultPreset : 'fast');
   const [connState, setConnState] = useState('connecting');
@@ -54,6 +58,9 @@ export default function RemoteDesktopViewer({
   const [activeWin, setActiveWin] = useState({ id: '', title: '' });
   const [imeEngine, setImeEngine] = useState('');
   const [inputFeedback, setInputFeedback] = useState('');
+  const [ffPrompt, setFfPrompt] = useState('');
+  const [ffBusy, setFfBusy] = useState(false);
+  const [ffResult, setFfResult] = useState(null);
 
   const [snapshotMode, setSnapshotMode] = useState(false);
   const [emulatorTargets, setEmulatorTargets] = useState([]);
@@ -264,6 +271,7 @@ export default function RemoteDesktopViewer({
     setSnapshotMode(false);
     setStreamBackend('');
     setInputFeedback('');
+    setFfResult(null);
     const c = canvasRef.current;
     if (c) {
       try {
@@ -283,6 +291,58 @@ export default function RemoteDesktopViewer({
       } catch {}
     }
     fetchSnapshotFrame(nextTarget);
+  }
+
+  async function runFreefallTask(customPrompt = '') {
+    if (ffBusy) return;
+    const tgt = curTargetRef.current;
+    const promptText = String(customPrompt || '').trim();
+    setFfBusy(true);
+    setFfResult({
+      status: 'running',
+      summary: promptText ? `Freefall 正在执行：${promptText}` : 'Freefall v0.5 正在观察画面并自动点击待处理弹窗/授权...',
+    });
+    try {
+      let res = null;
+      if (isLocalTbTarget(tgt)) {
+        try {
+          const r = await fetch('http://127.0.0.1:8049/local/bot-desktop/freefall', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ target: tgt, prompt: promptText, timeout_sec: 48 }),
+          });
+          res = await r.json();
+        } catch {
+          res = null;
+        }
+      }
+      if (!res) {
+        res = await apiFetch('/api/pools/remote-desktop/freefall', {
+          method: 'POST',
+          timeoutMs: 65000,
+          body: JSON.stringify({ target: tgt, prompt: promptText, timeout_sec: 48 }),
+        });
+      }
+      setFfResult(res || { ok: false, status: 'error', error: 'Freefall 未返回结果' });
+      if (res?.ok) {
+        flashFeedback(`⚡ Freefall 已完成 (${res.mutating_count || 0} 步操作)`);
+        if (promptText && promptText === ffPrompt.trim()) {
+          setFfPrompt('');
+        }
+      } else if (res?.captcha_blocked) {
+        flashFeedback('🛡️ 检测到人机验证，请人工完成该步');
+      }
+      await fetchSnapshotFrame(curTargetRef.current);
+      refreshWindows(curTargetRef.current);
+    } catch (err) {
+      setFfResult({
+        ok: false,
+        status: 'error',
+        error: err?.message || 'Freefall 调用失败',
+      });
+    } finally {
+      setFfBusy(false);
+    }
   }
 
   function applyPreset(nextKey) {
@@ -366,7 +426,7 @@ export default function RemoteDesktopViewer({
 
   const loadVirtualDesktopCatalog = async () => {
     try {
-      const res = await apiFetch('/api/bot-desktops', { timeoutMs: 6000 });
+      const res = await apiFetch('/api/bot-desktops', { timeoutMs: 8000 });
       if (Array.isArray(res?.all_active_desktops)) {
         setVirtualDesktops(res.all_active_desktops);
       }
@@ -376,11 +436,11 @@ export default function RemoteDesktopViewer({
   };
 
   useEffect(() => {
-    if (!active || hideTargetBar) return undefined;
+    if (!active || effectiveHideTargetBar || isPhoneEmbed) return undefined;
     loadVirtualDesktopCatalog();
-    const timer = setInterval(loadVirtualDesktopCatalog, 5200);
+    const timer = setInterval(loadVirtualDesktopCatalog, 6000);
     return () => clearInterval(timer);
-  }, [active, hideTargetBar]);
+  }, [active, effectiveHideTargetBar, isPhoneEmbed]);
 
   useEffect(() => {
     if (!deskPickerOpen) return undefined;
@@ -680,13 +740,16 @@ export default function RemoteDesktopViewer({
   function sendEvent(payload) {
     const tgt = curTargetRef.current;
     const m = metaRef.current;
+    const el = canvasRef.current;
+    const streamW = Math.max(1, Number(el?.width) || Number(m.width) || 1440);
+    const streamH = Math.max(1, Number(el?.height) || Number(m.height) || 900);
     const full = {
       ...payload,
       target: tgt,
-      stream_width: m.width,
-      stream_height: m.height,
-      device_width: m.device_width,
-      device_height: m.device_height,
+      stream_width: streamW,
+      stream_height: streamH,
+      device_width: Math.max(1, Number(m.device_width) || streamW),
+      device_height: Math.max(1, Number(m.device_height) || streamH),
     };
     const ws = wsRef.current;
     if (isWsHealthy() && ws && ws.bufferedAmount < 262144) {
@@ -740,8 +803,8 @@ export default function RemoteDesktopViewer({
       top: rect.top + offsetY,
       width: renderW,
       height: renderH,
-      targetW: Math.max(1, Number(m.width) || bmpW),
-      targetH: Math.max(1, Number(m.height) || bmpH),
+      targetW: bmpW,
+      targetH: bmpH,
     };
   }
 
@@ -780,6 +843,7 @@ export default function RemoteDesktopViewer({
 
   function handleMouseDown(e) {
     if (e.button !== 0 && e.button !== 1 && e.button !== 2) return;
+    e.preventDefault();
     const pt = mapCoords(e.clientX, e.clientY);
     updateImeSpot(e.clientX, e.clientY);
     focusImeSink();
@@ -801,17 +865,17 @@ export default function RemoteDesktopViewer({
     const now = performance.now();
     const activeDrag = dragRef.current;
     const dragging = Boolean(activeDrag);
-    const minGap = dragging ? 28 : 55;
+    const minGap = dragging ? 16 : 32;
     if (now - lastMoveSentRef.current < minGap) return;
     const pt = mapCoords(e.clientX, e.clientY);
     if (!pt.inside && !dragging) return;
     if (activeDrag) {
       const dist = Math.hypot(pt.x - activeDrag.x, pt.y - activeDrag.y);
-      if (dist <= 6 && (now - activeDrag.ts) < 350) {
-        // Suppress micro-tremor during click so remote apps don't treat tap as text-selection drag
+      if (dist <= 3 && (now - activeDrag.ts) < 160) {
+        // Suppress sub-3px click micro-tremor without delaying normal drags
         return;
       }
-      if (dist > 6) {
+      if (dist > 3) {
         activeDrag.moved = true;
       }
     }
@@ -820,6 +884,7 @@ export default function RemoteDesktopViewer({
   }
 
   function handleMouseUp(e) {
+    e.preventDefault();
     const start = dragRef.current;
     dragRef.current = null;
     const end = mapCoords(e.clientX, e.clientY);
@@ -871,12 +936,27 @@ export default function RemoteDesktopViewer({
         sendEvent({ type: 'mouseup', x: start.moved ? end.x : start.x, y: start.moved ? end.y : start.y, button: 1 });
       }
     };
+    const onWindowBlur = () => {
+      const start = dragRef.current;
+      if (!start) return;
+      dragRef.current = null;
+      if (start.downSent) {
+        sendEvent({ type: 'mouseup', x: start.x, y: start.y, button: 1 });
+      }
+    };
     window.addEventListener('mouseup', onGlobalMouseUp);
-    return () => window.removeEventListener('mouseup', onGlobalMouseUp);
+    window.addEventListener('blur', onWindowBlur);
+    return () => {
+      window.removeEventListener('mouseup', onGlobalMouseUp);
+      window.removeEventListener('blur', onWindowBlur);
+    };
   }, [active]);
 
   function handleDoubleClick(e) {
-    if (curIsMobile) return;
+    const useLivePointer = !curIsMobile || (curIsPhone && streamBackend === 'scrcpy');
+    // When live pointer streaming is active, two real mousedown+mouseup pairs were already delivered to X11/scrcpy;
+    // sending an extra synthetic dblclick would fire 4 clicks (quadruple-click) and cancel/deselect double-clicks.
+    if (useLivePointer || curIsMobile) return;
     const pt = mapCoords(e.clientX, e.clientY);
     if (!pt.inside) return;
     sendEvent({ type: 'dblclick', x: pt.x, y: pt.y });
@@ -1033,6 +1113,141 @@ export default function RemoteDesktopViewer({
     if (!q) return true;
     return String(d.search_text || `${d.badge_label} ${d.window_title} ${d.account}`).toLowerCase().includes(q);
   });
+
+  const onApiReadyRef = useRef(onApiReady);
+  const onStatusChangeRef = useRef(onStatusChange);
+  useEffect(() => { onApiReadyRef.current = onApiReady; }, [onApiReady]);
+  useEffect(() => { onStatusChangeRef.current = onStatusChange; }, [onStatusChange]);
+
+  const sendEventRef = useRef(sendEvent);
+  const focusImeSinkRef = useRef(focusImeSink);
+  const togglePauseRef = useRef(togglePause);
+  const applyPresetRef = useRef(applyPreset);
+  const fetchSnapshotFrameRef = useRef(fetchSnapshotFrame);
+  const refreshWindowsRef = useRef(refreshWindows);
+  sendEventRef.current = sendEvent;
+  focusImeSinkRef.current = focusImeSink;
+  togglePauseRef.current = togglePause;
+  applyPresetRef.current = applyPreset;
+  fetchSnapshotFrameRef.current = fetchSnapshotFrame;
+  refreshWindowsRef.current = refreshWindows;
+
+  useEffect(() => {
+    if (!onApiReadyRef.current) return undefined;
+    const api = {
+      sendEvent: (payload) => sendEventRef.current(payload),
+      focusIme: () => focusImeSinkRef.current(),
+      togglePause: () => togglePauseRef.current(),
+      setQuality: (q) => {
+        if (QUALITY_PRESETS[q]) applyPresetRef.current(q);
+      },
+      sendText: (text, withEnter = false, mode = 'paste_text') => {
+        const val = String(text || '');
+        if (!val) return;
+        const payload = mode === 'type_exact'
+          ? { type: 'type_exact', text: val, press_enter: Boolean(withEnter) }
+          : { type: 'paste_text', text: val, press_enter: Boolean(withEnter) };
+        sendEventRef.current(payload);
+      },
+      refresh: () => {
+        sendEventRef.current({ type: 'refresh' });
+        if (!isPhoneEmbed) refreshWindowsRef.current(curTargetRef.current);
+        fetchSnapshotFrameRef.current(curTargetRef.current);
+        if (connStateRef.current !== 'connected' && forceReconnectRef.current) {
+          forceReconnectRef.current();
+        }
+      },
+    };
+    onApiReadyRef.current(api);
+    return undefined;
+  }, [isPhoneEmbed]);
+
+  useEffect(() => {
+    if (!onStatusChangeRef.current) return;
+    onStatusChangeRef.current({
+      connState,
+      fps,
+      hasFrame,
+      meta,
+      focused,
+      paused,
+      presetKey,
+      streamBackend,
+      errorMsg,
+      snapshotMode,
+    });
+  }, [connState, fps, hasFrame, meta, focused, paused, presetKey, streamBackend, errorMsg, snapshotMode]);
+
+  if (isPhoneEmbed) {
+    return (
+      <div
+        ref={viewportRef}
+        onClick={focusImeSink}
+        onContextMenu={(e) => e.preventDefault()}
+        className={`relative flex h-full w-full items-center justify-center overflow-hidden bg-black outline-none select-none ${
+          focused ? 'ring-1 ring-inset ring-cyan-400/50' : ''
+        }`}
+      >
+        <textarea
+          ref={imeRef}
+          rows={1}
+          aria-label="Remote phone IME input"
+          autoComplete="off"
+          autoCorrect="off"
+          autoCapitalize="off"
+          spellCheck={false}
+          onFocus={() => setFocused(true)}
+          onBlur={() => {
+            setFocused(false);
+            isComposingRef.current = false;
+            setComposingText('');
+          }}
+          onKeyDown={handleImeKeyDown}
+          onCompositionStart={handleImeCompositionStart}
+          onCompositionUpdate={handleImeCompositionUpdate}
+          onCompositionEnd={handleImeCompositionEnd}
+          onInput={handleImeInput}
+          onPaste={handleImePaste}
+          style={{ left: `${imePos.left}px`, top: `${imePos.top}px` }}
+          className="pointer-events-none absolute z-10 h-6 w-24 resize-none overflow-hidden border-0 bg-transparent p-0 text-xs text-transparent opacity-[0.02] caret-transparent outline-none"
+        />
+        <canvas
+          ref={canvasRef}
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
+          onMouseDown={handleMouseDown}
+          onMouseMove={handleMouseMove}
+          onMouseUp={handleMouseUp}
+          onDoubleClick={handleDoubleClick}
+          onWheel={handleWheel}
+          style={meta.width && meta.height ? { aspectRatio: `${meta.width} / ${meta.height}` } : undefined}
+          className={`max-h-full max-w-full h-auto w-auto cursor-crosshair object-contain ${hasFrame ? 'block' : 'hidden'}`}
+        />
+        {!hasFrame && (
+          <div className="px-4 text-center text-[11px] text-slate-400">
+            <div className="mx-auto mb-2 h-5 w-5 animate-spin rounded-full border-2 border-cyan-500/30 border-t-cyan-400" />
+            <div>正在连接画面...</div>
+            <div className="mt-0.5 font-mono text-[10px] text-slate-500">{humanBotTargetLabel}</div>
+          </div>
+        )}
+        {errorMsg && (
+          <div className="pointer-events-none absolute inset-x-2 top-2 z-10 rounded-lg border border-amber-500/40 bg-slate-950/88 px-2.5 py-1 text-center text-[10px] text-amber-200 backdrop-blur-md">
+            {errorMsg}
+          </div>
+        )}
+        {composingText && (
+          <div className="pointer-events-none absolute bottom-3 left-2 z-10 rounded border border-cyan-500/50 bg-slate-950/90 px-2 py-0.5 text-[11px] text-cyan-200 shadow-lg">
+            输入法: {composingText}
+          </div>
+        )}
+        {inputFeedback && (
+          <div className="pointer-events-none absolute right-2 top-2 z-10 rounded border border-emerald-500/40 bg-slate-950/85 px-2 py-0.5 text-[10px] text-emerald-300">
+            {inputFeedback}
+          </div>
+        )}
+      </div>
+    );
+  }
 
   return (
     <div
@@ -1351,6 +1566,16 @@ export default function RemoteDesktopViewer({
               ? 'WS重连中'
               : connState}
           </span>
+          <ActionBtn
+            size="xs"
+            variant="primary"
+            loading={ffBusy}
+            onClick={() => runFreefallTask('')}
+            title="使用 Freefall v0.5 (Skydive) 自动观察当前画面并点击授权/确认/继续/选号弹窗（遇到 CAPTCHA 自动停机保护）"
+          >
+            <Zap className="h-3 w-3 text-amber-300" />
+            {ffBusy ? 'AI代点中...' : 'Freefall自动解卡'}
+          </ActionBtn>
           <ActionBtn size="xs" onClick={togglePause}>
             {paused ? <Play className="h-3 w-3" /> : <Pause className="h-3 w-3" />}
             {paused ? '继续' : '暂停'}
@@ -1451,6 +1676,84 @@ export default function RemoteDesktopViewer({
         </div>
       )}
 
+      {/* Freefall v0.5 (Skydive) Visual Auto-Click Bar */}
+      {!isPhoneEmbed && (
+        <div className="mt-2 rounded-lg border border-cyan-500/30 bg-[#08101f] px-2.5 py-1.5 text-[11px]">
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              runFreefallTask(ffPrompt);
+            }}
+            className="flex flex-wrap items-center gap-1.5"
+          >
+            <span className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-cyan-200">
+              <Sparkles className="h-3 w-3 text-amber-300" />
+              Freefall v0.5
+            </span>
+            <input
+              type="text"
+              value={ffPrompt}
+              disabled={ffBusy}
+              onChange={(e) => setFfPrompt(e.target.value)}
+              placeholder="输入让 Freefall 自动代点的指令（留空直接点右侧「一键解卡」可自动点同意/继续/授权/选账号/关弹窗）..."
+              className="min-w-[210px] flex-1 rounded border border-slate-700/90 bg-[#050912] px-2 py-0.5 text-[11px] text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none disabled:opacity-60"
+            />
+            <ActionBtn type="submit" size="xs" variant="primary" loading={ffBusy}>
+              <Zap className="h-3 w-3" />
+              {ffPrompt.trim() ? '执行指令' : '一键解卡'}
+            </ActionBtn>
+            <div className="hidden flex-wrap items-center gap-1 xl:flex">
+              {[
+                { label: '过授权/同意', prompt: 'Click Authorize, Allow, Accept, Agree, Trust, or Confirm on the visible dialog or OAuth page.' },
+                { label: '点继续/下一步', prompt: 'Click Continue, Next, Got it, OK, or Proceed on the current screen.' },
+                { label: '选号继续', prompt: 'Select the visible account in the account chooser or click Sign in / Continue with the signed-in account.' },
+                { label: '关遮罩弹窗', prompt: 'Close or dismiss any blocking popup, modal, tour, or notification banner without closing the main app.' },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  disabled={ffBusy}
+                  onClick={() => runFreefallTask(preset.prompt)}
+                  className="rounded border border-slate-700/80 bg-slate-900/90 px-1.5 py-0.5 text-[10px] text-slate-300 transition hover:border-cyan-500/60 hover:text-cyan-200 disabled:opacity-50"
+                >
+                  {preset.label}
+                </button>
+              ))}
+            </div>
+          </form>
+          {ffResult && (
+            <div
+              className={`mt-1.5 flex items-center justify-between gap-2 rounded border px-2 py-1 text-[10.5px] ${
+                ffResult.status === 'running'
+                  ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
+                  : ffResult.ok
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                  : ffResult.captcha_blocked
+                  ? 'border-amber-500/45 bg-amber-500/12 text-amber-200'
+                  : 'border-rose-500/40 bg-rose-500/10 text-rose-200'
+              }`}
+            >
+              <span className="truncate">
+                {ffResult.status === 'running'
+                  ? `⏳ ${ffResult.summary}`
+                  : ffResult.ok
+                  ? `✅ ${ffResult.summary || 'Freefall 已完成代点'}（执行 ${ffResult.mutating_count ?? ffResult.command_count ?? 0} 步 · ${ffResult.duration_sec || 0}s）`
+                  : `⚠️ ${ffResult.error || ffResult.summary || 'Freefall 未能完成操作'}`}
+              </span>
+              {ffResult.status !== 'running' && (
+                <button
+                  type="button"
+                  onClick={() => setFfResult(null)}
+                  className="shrink-0 text-[10px] text-slate-400 hover:text-slate-200"
+                >
+                  关闭
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+      )}
+
       {/* Interactive Canvas Viewport + Local OS IME Sink */}
       <div
         ref={viewportRef}
@@ -1487,14 +1790,17 @@ export default function RemoteDesktopViewer({
 
         <canvas
           ref={canvasRef}
+          draggable={false}
+          onDragStart={(e) => e.preventDefault()}
           onMouseDown={handleMouseDown}
           onMouseMove={handleMouseMove}
           onMouseUp={handleMouseUp}
           onDoubleClick={handleDoubleClick}
           onWheel={handleWheel}
+          style={meta.width && meta.height ? { aspectRatio: `${meta.width} / ${meta.height}` } : undefined}
           className={`cursor-crosshair object-contain ${
             hasFrame ? 'block' : 'hidden'
-          } ${curIsMobile ? 'max-h-[580px] w-auto' : 'max-h-full max-w-full w-auto h-auto'}`}
+          } ${curIsMobile ? 'max-h-[580px] max-w-full w-auto h-auto' : 'max-h-full max-w-full w-auto h-auto'}`}
         />
         {!hasFrame && (
           <div className="py-16 text-center text-xs text-slate-400">

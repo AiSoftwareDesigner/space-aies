@@ -1012,4 +1012,85 @@ class TestAntigravityQuotaAndGroups(AioHTTPTestCase):
             loop._default_executor = orig_default_ex
             tiny_ex.shutdown(wait=True)
 
+
+    @unittest_run_loop
+    async def test_please_sign_in_not_invalid_grant_and_stale_retry_plus_reset_wakeup(self):
+        # 1. Transient "please sign in" from agy CLI must map to CLI_TRANSIENT, NOT INVALID_GRANT
+        c1, _, _ = pools._parse_agy_cli_error("Error: failed to fetch usage: please sign in")
+        c2, _, _ = pools._parse_agy_cli_error("oauth2: cannot fetch token: 400 Bad Request {\"error\": \"invalid_grant\"}")
+        self.assertEqual(c1, "CLI_TRANSIENT")
+        self.assertEqual(c2, "INVALID_GRANT")
+
+        # 2. A healthy-status account with a prior false cap["quota_error_code"] == "INVALID_GRANT" (without oauth_refresh_dead)
+        #    MUST still be selected by select_smart_refresh_accounts so it can self-heal!
+        self._seed_pro4_pool()
+        now = time.time()
+        cap_p = self.root / "bots/antigravity/state/account-capabilities.json"
+        cap_doc = json.loads(cap_p.read_text(encoding="utf-8"))
+        cap_doc["accounts"]["acct_full_pro"]["quota_error_code"] = "INVALID_GRANT"
+        cap_doc["accounts"]["acct_full_pro"]["quota_updated_at"] = now - 60
+        # Make acct_mid_pro a recently-probed 0% account resetting in 2 hours, and acct_low_exp past its reset timestamp
+        cap_doc["accounts"]["acct_mid_pro"]["quota_summary"]["gemini_5h"] = 0.0
+        cap_doc["accounts"]["acct_mid_pro"]["quota_summary"]["gemini_5h_reset_at"] = int(now + 7200)
+        cap_doc["accounts"]["acct_mid_pro"]["quota_updated_at"] = now - 30
+        cap_doc["accounts"]["acct_low_exp"]["quota_summary"]["gemini_5h"] = 0.0
+        cap_doc["accounts"]["acct_low_exp"]["quota_summary"]["gemini_5h_reset_at"] = int(now - 5)
+        cap_doc["accounts"]["acct_low_exp"]["quota_updated_at"] = now - 120
+        cap_p.write_text(json.dumps(cap_doc), encoding="utf-8")
+
+        agy_plus.save_automation_config(self.root, {"router_policy": {"family": "gemini"}})
+        rec_targets = agy_plus.select_smart_refresh_accounts(self.root, skip_fresh_unreset_zero=True)
+        self.assertIn("acct_full_pro", rec_targets)
+        self.assertIn("acct_low_exp", rec_targets)
+        self.assertEqual(rec_targets[0], "acct_low_exp")  # due-for-reset prioritized #1
+        self.assertNotIn("acct_mid_pro", rec_targets)     # freshly-confirmed 0% (resets in 2h) skipped during 60s recovery
+
+        rst_info = agy_plus.compute_next_pool_reset_info(self.root)
+        self.assertIn("acct_low_exp", rst_info["due_now_accounts"])
+        self.assertEqual(rst_info["next_reset_account"], "acct_mid_pro")
+        self.assertEqual(rst_info["next_reset_at"], int(now + 7200))
+
+        # 3. auto-switch/check must do a 2nd-chance retry on stale_quota candidates before returning none_available
+        refresh_calls = []
+
+        def _fake_refresh_with_2nd_chance(root, *, account="", accounts=None, **kw):
+            refresh_calls.append((account, list(accounts or [])))
+            cd = json.loads(cap_p.read_text(encoding="utf-8"))
+            if len(refresh_calls) == 1:
+                # 1st batch: acct_full_pro hits transient CLI_TIMEOUT -> quota_stale=True; others are 0%
+                cd["accounts"]["acct_full_pro"].pop("quota_error_code", None)
+                cd["accounts"]["acct_full_pro"]["quota_stale"] = True
+                cd["accounts"]["acct_full_pro"]["quota_stale_reason"] = "CLI_TIMEOUT"
+                cd["accounts"]["acct_low_exp"]["quota_summary"]["gemini_5h"] = 0.0
+                cd["accounts"]["acct_low_exp"]["quota_summary"]["gemini_5h_reset_at"] = int(now + 3600)
+            else:
+                # 2nd-chance low-concurrency retry: acct_full_pro refreshes cleanly at 100%!
+                cd["accounts"]["acct_full_pro"]["quota_stale"] = False
+                cd["accounts"]["acct_full_pro"].pop("quota_stale_reason", None)
+                cd["accounts"]["acct_full_pro"]["quota_summary"]["gemini_5h"] = 100.0
+                cd["accounts"]["acct_full_pro"]["quota_updated_at"] = time.time()
+            cap_p.write_text(json.dumps(cd), encoding="utf-8")
+            return {"ok": True, "ok_count": 1}
+
+        with (
+            mock.patch.object(pools, "refresh_antigravity_quotas", side_effect=_fake_refresh_with_2nd_chance),
+            mock.patch.object(
+                pools,
+                "switch_pool_account",
+                return_value={"ok": True, "mode": "client_bundle", "account": "acct_full_pro", "bundle": {"app": "antigravity", "email": "fullpro@example.com"}},
+            ) as sw_mock,
+        ):
+            r = await self.client.request(
+                "POST",
+                "/api/pools/antigravity/auto-switch/check",
+                json={"active_email": "midpro@example.com", "force_switch": True, "dry_run": False, "reason": "pool_recovery:quota_error"},
+            )
+            self.assertEqual(r.status, 200)
+            d = await r.json()
+            self.assertEqual(d["action"], "switch")
+            self.assertEqual(d["current_account"], "acct_full_pro")
+            self.assertEqual(len(refresh_calls), 2)
+            self.assertEqual(refresh_calls[1][1], ["acct_full_pro"])
+            sw_mock.assert_called_once()
+
 # --- End TestAntigravityQuotaAndGroups uisimplify ---

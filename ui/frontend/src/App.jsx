@@ -16,6 +16,8 @@ const RemoteDesktopTab = lazy(() => import('./components/RemoteDesktopTab'));
 const GatewayTab = lazy(() => import('./components/GatewayTab'));
 const NetworkTab = lazy(() => import('./components/NetworkTab'));
 const PoolsTab = lazy(() => import('./components/PoolsTab'));
+const InlineRemoteLoginOverlay = lazy(() => import('./components/InlineRemoteLoginOverlay'));
+const StandalonePhonePopup = lazy(() => import('./components/StandalonePhonePopup'));
 
 class TabErrorBoundary extends React.Component {
   constructor(props) {
@@ -120,6 +122,14 @@ function normalizeSavedTab(raw) {
 }
 
 export default function App() {
+  const isStandalonePhone = typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('standalone') === 'phone';
+  if (isStandalonePhone) {
+    return (
+      <Suspense fallback={<div className="flex h-screen w-screen items-center justify-center bg-[#04070f] text-xs text-slate-300">正在加载独立手机模拟器...</div>}>
+        <StandalonePhonePopup />
+      </Suspense>
+    );
+  }
   const [authChecked, setAuthChecked] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authRequired, setAuthRequired] = useState(true);
@@ -161,6 +171,7 @@ export default function App() {
   }, [remoteTreeOpen]);
   const [studioHandoffDraft, setStudioHandoffDraft] = useState(null);
   const [desktopIntent, setDesktopIntent] = useState(null);
+  const [inlineDesktopIntent, setInlineDesktopIntent] = useState(null);
   const [poolRefreshTick, setPoolRefreshTick] = useState(0);
   const [navCollapsed, setNavCollapsed] = useState(() => loadNavSidebarState().collapsed);
   const [navWidth, setNavWidth] = useState(() => loadNavSidebarState().width);
@@ -354,9 +365,27 @@ export default function App() {
   }
 
   const openRemoteDesktop = useCallback((intent) => {
+    const next = { ...(intent || {}), _ts: Date.now() };
+    if (intent?.navigateToTab) {
+      setInlineDesktopIntent(null);
+      setDesktopIntent(next);
+      setTab('remote-desktop');
+      return;
+    }
+    setInlineDesktopIntent(next);
+  }, []);
+
+  const openFullRemoteDesktopTab = useCallback((intent) => {
+    setInlineDesktopIntent(null);
     setDesktopIntent({ ...(intent || {}), _ts: Date.now() });
     setTab('remote-desktop');
   }, []);
+
+  useEffect(() => {
+    if (tab === 'remote-desktop' && inlineDesktopIntent) {
+      setInlineDesktopIntent(null);
+    }
+  }, [tab, inlineDesktopIntent]);
 
   const handleFlowVerified = useCallback(() => {
     refreshOverview(true);
@@ -806,7 +835,11 @@ export default function App() {
             {NAV_ITEMS.map(({ id, label }) => (
               <button
                 key={id}
-                onClick={() => setTab(id)}
+                onClick={() => {
+                  setTab(id);
+                  if (id === 'pools') setSelectedPool('home');
+                  if (id === 'remote-desktop') setSelectedRemotePlugin('home');
+                }}
                 className={`rounded-md px-2.5 py-1 text-xs ${tab === id ? 'bg-cyan-500/20 text-cyan-200' : 'text-slate-400'}`}
               >
                 {label}
@@ -949,9 +982,22 @@ export default function App() {
         </main>
       </div>
 
+      {inlineDesktopIntent && (
+        <Suspense fallback={null}>
+          <InlineRemoteLoginOverlay
+            intent={inlineDesktopIntent}
+            isOnRemoteTab={tab === 'remote-desktop'}
+            onClose={() => setInlineDesktopIntent(null)}
+            onOpenFullTab={openFullRemoteDesktopTab}
+            onFlowVerified={handleFlowVerified}
+            notify={notify}
+          />
+        </Suspense>
+      )}
+
       {toast && (
         <div
-          className={`fixed bottom-5 right-5 z-50 max-w-md rounded-xl border px-4 py-2.5 text-xs shadow-2xl ${
+          className={`fixed bottom-5 right-5 z-[70] max-w-md rounded-xl border px-4 py-2.5 text-xs shadow-2xl ${
             toast.type === 'error'
               ? 'border-rose-500/40 bg-rose-950/95 text-rose-100'
               : toast.type === 'warning'

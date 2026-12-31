@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  Activity, AlertTriangle, ArrowLeft, ArrowUpDown, Ban, Bell, CalendarCheck, Check, CheckCircle2, ChevronDown, ChevronUp,
+  Activity, AlertTriangle, ArrowLeft, ArrowUpDown, Ban, Bell, CalendarCheck, Check, CheckCircle2, ChevronDown, ChevronLeft, ChevronUp,
   Clock, Coins, Copy, Download, Edit3, ExternalLink, Eye, EyeOff, FlaskConical, Globe, KeyRound, Link2, ListFilter, Lock, LogIn, Mail,
-  Monitor, Pause, Play, Plug, Plus, Power, RefreshCw, RotateCcw, Save, Search, Server, Shield, ShieldCheck, Smartphone, Sparkles, Square,
+  Monitor, MoreHorizontal, Pause, Play, Plug, Plus, Power, RefreshCw, RotateCcw, Save, Search, Server, Shield, ShieldCheck, Smartphone, Sparkles, Square,
   Store, Terminal, Trash2, Unlink, Unlock, Upload, UserPlus, X,
 } from 'lucide-react';
 import {
@@ -18,6 +18,7 @@ import {
 } from '../api';
 import { ActionBtn, DrawerModal, StatusBadge } from './UiPrimitives';
 import EmailDirectoryTab from './EmailDirectoryTab';
+import XPoolPane from './XPoolPane';
 import { PlatformLogo, PlatformPluginIcon } from './FreePlatformPluginsPane';
 import PluginStorePane from './PluginStorePane';
 
@@ -285,13 +286,14 @@ function fmtUsageDur7d(secVal) {
   const sec = Math.max(0, Math.round(Number(secVal || 0)));
   if (sec <= 0) return '0m';
   if (sec < 60) return `${sec}s`;
-  if (sec < 3600) return `${Math.max(1, Math.round(sec / 60))}m`;
-  if (sec < 86400) {
+  if (sec < 3570) return `${Math.max(1, Math.round(sec / 60))}m`;
+  if (sec < 84600) {
     const hrs = (sec / 3600).toFixed(1).replace(/\.0$/, '');
     return `${hrs}h`;
   }
-  const d = Math.floor(sec / 86400);
-  const h = Math.round((sec % 86400) / 3600);
+  const totalHours = Math.round(sec / 3600);
+  const d = Math.floor(totalHours / 24);
+  const h = totalHours % 24;
   return h > 0 ? `${d}d${h}h` : `${d}d`;
 }
 
@@ -578,6 +580,53 @@ function PoolUsage7dSummaryBar({ summary, poolName, quotaFilter, onSelectQuotaFi
   );
 }
 
+const POOL_CAT_MAP = {
+  antigravity: 'cli',
+  workbuddy: 'cli',
+  chatgpt: 'cli',
+  claude: 'cli',
+  cursor: 'cli',
+  'chatgpt-web': 'web',
+  'gemini-web': 'web',
+  'deepseek-web': 'web',
+  'google-web': 'web',
+  'google-media': 'media',
+  'social-mobile': 'media',
+  x: 'media',
+  aistudio: 'api',
+  onemin: 'api',
+  apinex: 'api',
+  zemith: 'api',
+  parallax: 'api',
+  overchat: 'api',
+};
+const CAT_LABEL = {
+  cli: '桌面与 CLI',
+  web: 'Web 桥接',
+  media: '社媒与创作',
+  api: 'API 与扩展',
+};
+const SHORT_LABEL = {
+  antigravity: 'Antigravity',
+  workbuddy: 'WorkBuddy',
+  chatgpt: 'ChatGPT / Codex',
+  claude: 'Claude CLI',
+  cursor: 'Cursor',
+  'chatgpt-web': 'ChatGPT Web',
+  'gemini-web': 'Gemini Web',
+  'deepseek-web': 'DeepSeek Web',
+  'google-web': 'Google AI Mode',
+  'google-media': '音视频创作池',
+  'social-mobile': '社交媒体手机池',
+  x: 'X (Twitter)',
+  aistudio: 'AI Studio',
+  onemin: '1min.AI',
+  apinex: 'APInex',
+  zemith: 'Zemith',
+  parallax: 'Parallax',
+  overchat: 'Overchat',
+};
+
 export default function PoolsTab({
   pools,
   emailSteward = null,
@@ -607,6 +656,68 @@ export default function PoolsTab({
   const [runningReloginPools, setRunningReloginPools] = useState({});
   const [stewardJob, setStewardJob] = useState(() => emailSteward?.active_job || emailSteward?.latest_job || null);
   const [stewardBusy, setStewardBusy] = useState(false);
+  const [homeClientApps, setHomeClientApps] = useState(null);
+
+  useEffect(() => {
+    if (!isActive || !isHomeView) return undefined;
+    let cancelled = false;
+    getLocalAgentInfoSmart()
+      .then((res) => {
+        if (!cancelled && res?.ok) setHomeClientApps(res);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [isActive, isHomeView, refreshTick]);
+
+  const resolveHomeCardActive = useCallback((p) => {
+    const poolName = p?.pool;
+    const isDesktopPool = ['antigravity', 'workbuddy', 'chatgpt', 'claude', 'cursor'].includes(poolName);
+    const ex = p?.extra_summary || {};
+    const emailMap = ex.email_map || {};
+    const mapEmail = (em) => {
+      const key = String(em || '').trim().toLowerCase();
+      if (!key) return '';
+      return emailMap[key] || String(em || '').trim();
+    };
+    if (isDesktopPool) {
+      const cliApp = homeClientApps?.apps?.[poolName];
+      if (cliApp?.logged_in) {
+        if (poolName === 'antigravity') {
+          const em = cliApp.ide_email || cliApp.cli_email || cliApp.email || '';
+          if (em) return { scope: '本机', label: mapEmail(em), title: `本机 (${homeClientApps?.hostname || 'Client'}): ${em}`, isClient: true };
+        } else if (poolName === 'claude') {
+          if (cliApp.oauth_email) return { scope: '本机', label: mapEmail(cliApp.oauth_email), title: cliApp.oauth_email, isClient: true };
+          if (cliApp.base_url && cliApp.base_url.includes('8046')) {
+            return { scope: '本机', label: `:8046 · ${cliApp.model || '网关'}`, title: `${cliApp.base_url} (${cliApp.key_mask || ''})`, isClient: true };
+          }
+          if (cliApp.key_mask) return { scope: '本机', label: cliApp.model ? `${cliApp.key_mask} · ${cliApp.model}` : cliApp.key_mask, title: cliApp.key_mask, isClient: true };
+        } else if (poolName === 'chatgpt') {
+          if (cliApp.email) return { scope: '本机', label: mapEmail(cliApp.email), title: cliApp.email, isClient: true };
+          if (cliApp.auth_mode === 'apikey') return { scope: '本机', label: 'API 网关模式', title: 'Codex 当前使用 API Key / 网关模式', isClient: true };
+        } else if (cliApp.email) {
+          return { scope: '本机', label: mapEmail(cliApp.email), title: `本机: ${cliApp.email}`, isClient: true };
+        }
+      }
+      if (poolName === 'antigravity' && (ex.auto_switch_active?.account || ex.auto_switch_active?.email)) {
+        const lbl = ex.auto_switch_active.account || mapEmail(ex.auto_switch_active.email);
+        return { scope: '本机', label: lbl, title: `自动调度上报本机当前: ${ex.auto_switch_active.email || lbl}`, isClient: true };
+      }
+      const srvApp = ex.active_server;
+      if (poolName === 'claude' && srvApp?.logged_in && srvApp?.base_url?.includes('8046')) {
+        return { scope: '服务器', label: `:8046 · ${srvApp.model || '网关'}`, title: srvApp.base_url, isClient: false };
+      }
+      if (poolName === 'chatgpt' && srvApp?.logged_in && srvApp?.auth_mode === 'apikey' && !p.active) {
+        return { scope: '服务器', label: 'API 网关模式', title: '服务器 Codex 使用 API Key 模式', isClient: false };
+      }
+      if (p.active) {
+        return { scope: '服务器', label: p.active, title: `服务器当前: ${p.active}`, isClient: false };
+      }
+      return { scope: '当前', label: '未激活', title: '', isClient: false };
+    }
+    return { scope: '当前', label: p?.active || '未激活', title: p?.active || '', isClient: false };
+  }, [homeClientApps]);
 
   useEffect(() => {
     const srvJob = emailSteward?.active_job || null;
@@ -683,50 +794,6 @@ export default function PoolsTab({
     });
   }, []);
 
-  const POOL_CAT_MAP = {
-    antigravity: 'cli',
-    workbuddy: 'cli',
-    chatgpt: 'cli',
-    claude: 'cli',
-    cursor: 'cli',
-    'chatgpt-web': 'web',
-    'gemini-web': 'web',
-    'deepseek-web': 'web',
-    'google-web': 'web',
-    'google-media': 'media',
-    'social-mobile': 'media',
-    aistudio: 'api',
-    onemin: 'api',
-    apinex: 'api',
-    zemith: 'api',
-    parallax: 'api',
-    overchat: 'api',
-  };
-  const CAT_LABEL = {
-    cli: '桌面与 CLI',
-    web: 'Web 桥接',
-    media: '社媒与创作',
-    api: 'API 与扩展',
-  };
-  const SHORT_LABEL = {
-    antigravity: 'Antigravity',
-    workbuddy: 'WorkBuddy',
-    chatgpt: 'ChatGPT / Codex',
-    claude: 'Claude CLI',
-    cursor: 'Cursor',
-    'chatgpt-web': 'ChatGPT Web',
-    'gemini-web': 'Gemini Web',
-    'deepseek-web': 'DeepSeek Web',
-    'google-web': 'Google AI Mode',
-    'google-media': '音视频创作池',
-    'social-mobile': '社交媒体手机池',
-    aistudio: 'AI Studio',
-    onemin: '1min.AI',
-    apinex: 'APInex',
-    zemith: 'Zemith',
-    parallax: 'Parallax',
-    overchat: 'Overchat',
-  };
 
   // Mount only the active pool pane plus any pools with active background relogin tasks (massive perf win)
   const mountedPoolKeys = useMemo(() => {
@@ -980,9 +1047,19 @@ export default function PoolsTab({
                       </div>
 
                       <div className="flex flex-wrap items-center gap-2 text-[11px] text-slate-400 tabular-nums">
-                        <span>有效 <strong className="text-emerald-300">{okCount}</strong></span>
-                        {cdCount > 0 && <span>冷却 <strong className="text-amber-300">{cdCount}</strong></span>}
-                        {invCount > 0 && <span>待重登 <strong className="text-rose-300">{invCount}</strong></span>}
+                        {p.pool === 'x' && p?.extra_summary?.x_stats ? (
+                          <>
+                            <span>主机 <strong className="text-emerald-300">{p.extra_summary.x_stats.host_sealed ?? 0}</strong></span>
+                            <span>手机 <strong className="text-amber-300">{p.extra_summary.x_stats.phone_sealed ?? 0}</strong></span>
+                            <span>双端 <strong className="text-cyan-300">{p.extra_summary.x_stats.dual_sealed ?? 0}</strong></span>
+                          </>
+                        ) : (
+                          <>
+                            <span>有效 <strong className="text-emerald-300">{okCount}</strong></span>
+                            {cdCount > 0 && <span>冷却 <strong className="text-amber-300">{cdCount}</strong></span>}
+                            {invCount > 0 && <span>待重登 <strong className="text-rose-300">{invCount}</strong></span>}
+                          </>
+                        )}
                         <span className="ml-auto font-mono text-[10.5px] text-slate-500">{pct}%</span>
                       </div>
                     </div>
@@ -995,9 +1072,17 @@ export default function PoolsTab({
                         />
                       </div>
                       <div className="flex items-center justify-between gap-2 text-[11.5px]">
-                        <span className="truncate text-slate-400">
-                          当前: <strong className="font-mono font-medium text-slate-200">{p.active || '未激活'}</strong>
-                        </span>
+                        {(() => {
+                          const actDisp = resolveHomeCardActive(p);
+                          return (
+                            <span className="truncate text-slate-400" title={actDisp.title || undefined}>
+                              {actDisp.scope}:{' '}
+                              <strong className={`font-mono font-medium ${actDisp.isClient ? 'text-cyan-200' : 'text-slate-200'}`}>
+                                {actDisp.label}
+                              </strong>
+                            </span>
+                          );
+                        })()}
                         <span className="shrink-0 font-medium text-cyan-300 transition group-hover:translate-x-0.5">
                           进入管理 →
                         </span>
@@ -1017,7 +1102,7 @@ export default function PoolsTab({
                   <Plus className="h-5 w-5" />
                 </div>
                 <div className="text-sm font-semibold text-slate-200">从插件生态市场添加平台</div>
-                <div className="text-[11px] text-slate-400">浏览全部 17 个平台插件 · 一键安装或卸载</div>
+                <div className="text-[11px] text-slate-400">浏览全部 18 个平台插件 · 一键安装或卸载</div>
               </button>
             </div>
           </section>
@@ -1026,32 +1111,14 @@ export default function PoolsTab({
 
       {/* VIEW 2: Core Email Vault Directory */}
       {isEmailView && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 pb-3">
-            <div className="flex flex-wrap items-center gap-2.5">
-              <button
-                type="button"
-                onClick={goHome}
-                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:bg-slate-800/80"
-              >
-                <ArrowLeft className="h-3.5 w-3.5" />
-                返回账号池主页
-              </button>
-              <span className="text-xs text-slate-500">账号池中心 /</span>
-              <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-200">
-                <Lock className="h-3.5 w-3.5" />
-                核心底座 · 邮箱永久固化总账
-              </span>
-            </div>
-          </div>
-          <EmailDirectoryTab
-            isActive={isActive && isEmailView}
-            onSwitchPool={onSelectPool}
-            onOpenRemoteDesktop={onOpenRemoteDesktop}
-            onRefreshOverview={onRefreshOverview}
-            notify={notify}
-          />
-        </div>
+        <EmailDirectoryTab
+          isActive={isActive && isEmailView}
+          onGoHome={goHome}
+          onSwitchPool={onSelectPool}
+          onOpenRemoteDesktop={onOpenRemoteDesktop}
+          onRefreshOverview={onRefreshOverview}
+          notify={notify}
+        />
       )}
 
       {/* VIEW 3: Unified Plugin Store */}
@@ -1068,59 +1135,37 @@ export default function PoolsTab({
       )}
 
       {/* VIEW 4: Focused Single-Plugin Workspace (Zero stacked global banners!) */}
-      {isPluginDetailView && (
-        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/90 pb-3">
-          <div className="flex flex-wrap items-center gap-2.5 min-w-0">
-            <button
-              type="button"
-              onClick={goHome}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs font-medium text-slate-200 transition hover:border-cyan-500/50 hover:bg-slate-800/80"
-            >
-              <ArrowLeft className="h-3.5 w-3.5" />
-              返回账号池主页
-            </button>
-            <span className="hidden text-xs text-slate-500 sm:inline">账号池中心 /</span>
-            <div className="flex items-center gap-2 min-w-0">
-              <PlatformLogo id={activePool} size="sm" />
-              <span className="truncate text-sm font-semibold text-slate-100">
-                {SHORT_LABEL[activePool] || activePoolObj?.label || activePool}
-              </span>
-              <span className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 sm:inline-flex">
-                <ShieldCheck className="h-3 w-3" />
-                官方插件
-              </span>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={() => onSelectPool('plugin-store')}
-            className="inline-flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#0f1627] px-3 py-1.5 text-xs text-slate-300 transition hover:border-cyan-500/50 hover:text-cyan-100"
-          >
-            <Store className="h-3.5 w-3.5" />
-            管理插件 / 市场
-          </button>
-        </div>
-      )}
-
       {mountedPoolKeys.map((poolKey) => (
         <div key={poolKey} className={isPluginDetailView && activePool === poolKey ? 'space-y-4' : 'hidden'}>
-          <SinglePoolPane
-            activePool={poolKey}
-            isActive={isActive && isPluginDetailView && activePool === poolKey}
-            onSelectPool={onSelectPool}
-            onOpenRemoteDesktop={onOpenRemoteDesktop}
-            onRefreshOverview={onRefreshOverview}
-            refreshTick={refreshTick}
-            onReloginRunningChange={handleReloginRunningChange}
-            notify={notify}
-          />
+          {poolKey === 'x' ? (
+            <XPoolPane
+              isActive={isActive && isPluginDetailView && activePool === 'x'}
+              onGoHome={goHome}
+              onOpenPluginStore={() => onSelectPool('plugin-store')}
+              onRefreshOverview={onRefreshOverview}
+              notify={notify}
+            />
+          ) : (
+            <SinglePoolPane
+              activePool={poolKey}
+              isActive={isActive && isPluginDetailView && activePool === poolKey}
+              onSelectPool={onSelectPool}
+              onGoHome={goHome}
+              onOpenPluginStore={() => onSelectPool('plugin-store')}
+              onOpenRemoteDesktop={onOpenRemoteDesktop}
+              onRefreshOverview={onRefreshOverview}
+              refreshTick={refreshTick}
+              onReloginRunningChange={handleReloginRunningChange}
+              notify={notify}
+            />
+          )}
         </div>
       ))}
     </div>
   );
 }
 
-function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDesktop, onRefreshOverview, refreshTick = 0, onReloginRunningChange, notify }) {
+function SinglePoolPane({ activePool, isActive, onSelectPool, onGoHome, onOpenPluginStore, onOpenRemoteDesktop, onRefreshOverview, refreshTick = 0, onReloginRunningChange, notify }) {
   const [openingAcct, setOpeningAcct] = useState('');
   const [startingFlowKey, setStartingFlowKey] = useState('');
   const [detail, setDetail] = useState(null);
@@ -1341,6 +1386,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
     socialLaunchAfterImport: false,
   });
   const [poolToolJobs, setPoolToolJobs] = useState([]); // Array<{ kind: 'import' | 'seal', targetPool, targetLabel, accounts, emails, pollUrl, cancelUrl, job }>
+  const [cancellingPoolToolJobId, setCancellingPoolToolJobId] = useState('');
   const poolToolPanelRef = useRef(null);
   const poolToolHandoffNotifiedRef = useRef('');
   const poolToolJobsRef = useRef(poolToolJobs);
@@ -1541,14 +1587,58 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
   async function cancelPoolToolJob(item) {
     const jid = item?.job?.job_id;
     const cUrl = item?.cancelUrl;
-    if (!jid || !cUrl) return;
+    if (!jid || !cUrl) return true;
+    setCancellingPoolToolJobId(jid);
     try {
       const res = await apiFetch(cUrl, { method: 'POST', body: '{}' });
       if (res?.job) {
         upsertPoolToolJob({ ...item, job: res.job });
       }
-    } catch {}
+      notify('已终止任务并释放虚拟桌面', 'info');
+      return true;
+    } catch (e) {
+      if (e?.status === 404) {
+        return true;
+      }
+      notify(`终止任务失败（后台可能仍在占用窗口）: ${e.message}`, 'error');
+      return false;
+    } finally {
+      setCancellingPoolToolJobId((cur) => (cur === jid ? '' : cur));
+    }
   }
+
+  useEffect(() => {
+    if (!isActive || !activePool) return undefined;
+    let cancelled = false;
+    apiFetch(`/api/pools/${encodeURIComponent(activePool)}/import-sealed-gmails/active`, { timeoutMs: 6000 })
+      .then((res) => {
+        if (cancelled || !Array.isArray(res?.jobs)) return;
+        for (const job of res.jobs) {
+          if (!job?.job_id) continue;
+          const lbl =
+            job.handoff_account ||
+            job.current_account ||
+            job.handoff_email ||
+            (Array.isArray(job.accounts) && job.accounts[0]) ||
+            (Array.isArray(job.emails) && job.emails[0]) ||
+            '进行中任务';
+          upsertPoolToolJob({
+            kind: 'import',
+            targetPool: activePool,
+            targetLabel: lbl,
+            accounts: Array.isArray(job.accounts) ? job.accounts : [],
+            emails: Array.isArray(job.emails) ? job.emails : [],
+            pollUrl: `/api/pools/${encodeURIComponent(activePool)}/import-sealed-gmails/${encodeURIComponent(job.job_id)}`,
+            cancelUrl: `/api/pools/${encodeURIComponent(activePool)}/import-sealed-gmails/${encodeURIComponent(job.job_id)}/cancel`,
+            job,
+          });
+        }
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, [activePool, isActive, upsertPoolToolJob]);
 
   async function dismissTimeoutAlert(alertKey = '', dismissAll = false) {
     try {
@@ -3064,9 +3154,20 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
     }
     const apps = getHostAppMap(targetKey);
     const st = apps?.[activePool];
-    if (!st || !st.logged_in) return false;
     const rowEmail = String(row.email || '').trim().toLowerCase();
     const matchEmail = (e) => Boolean(e && rowEmail && rowEmail !== '-' && String(e).trim().toLowerCase() === rowEmail);
+    if (activePool === 'antigravity' && targetKey === 'client' && (!st || !st.logged_in)) {
+      const dshSt = localBridges?.dsh?.apps?.antigravity;
+      if (dshSt?.logged_in && (matchEmail(dshSt.email) || matchEmail(dshSt.cli_email) || matchEmail(dshSt.ide_email))) {
+        return true;
+      }
+      const asSt = detail?.extra?.auto_switch_status;
+      if (asSt && (asSt.active_account === row.name || matchEmail(asSt.active_email))) {
+        return true;
+      }
+      return false;
+    }
+    if (!st || !st.logged_in) return false;
     if (activePool === 'antigravity') {
       return matchEmail(st.email) || matchEmail(st.cli_email) || matchEmail(st.ide_email);
     }
@@ -3334,13 +3435,22 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
           : { ...res.bundle, auto_resume_interrupted: autoResume };
         appliedRes = await applyAppSwitchSmart(bundleToApply, { focusTab: Boolean(switchOpenTab) });
       }
-      if (appliedRes && appliedRes.ok === false) {
-        throw new Error(appliedRes.error || appliedRes?.ls_probe?.error || 'Antigravity 登录态切换校验未通过');
+      if (appliedRes && (appliedRes.ok === false || appliedRes.in_workspace === false)) {
+        throw new Error(
+          appliedRes.error
+          || (appliedRes.stuck_on_onboarding ? 'Antigravity 停留在登录引导首页 (/onboarding)，自动清场自愈后仍未进入工作界面' : '')
+          || appliedRes?.ui_audit?.reason
+          || appliedRes?.ls_probe?.error
+          || 'Antigravity 登录态切换校验未通过'
+        );
       }
 
       const targetLabel = effTarget === 'server' ? '服务器 (leishen)' : (effTarget === 'thinkbook_dsh' ? 'ThinkBook (DSH)' : `本机 (${targetHostname})`);
       const verifyHint = appliedRes?.verified ? ' · 已回读校验 CLI+IDE+Keyring 一致' : '';
-      const hotHint = appliedRes?.hot_reloaded ? ' · 已无感热重载后台 Hub 服务（未关 IDE 窗口）' : '';
+      const uiWorkspaceHint = appliedRes?.recovered_from_onboarding
+        ? ' · 已自动清场恢复登录首页卡死并进入工作界面'
+        : ((appliedRes?.in_workspace && (appliedRes?.hot_reloaded || appliedRes?.launched)) ? ' · 已核验进入内部工作界面' : '');
+      const hotHint = (!appliedRes?.recovered_from_onboarding && appliedRes?.hot_reloaded) ? ' · 已无感热重载后台 Hub 服务' : '';
       const reloadHint = (!appliedRes?.hot_reloaded && appliedRes?.requires_reload)
         ? '；检测到桌面端 IDE 正在运行，已热写入凭据（可执行 Reload Window 生效）'
         : '';
@@ -3348,7 +3458,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
       const resumeCnt = Number(appliedRes?.auto_resume?.resumed_count || 0);
       const resumeHint = resumeCnt > 0 ? ` · 已自动续跑 ${resumeCnt} 个中断会话` : '';
       const lockHint = res?.desktop_exclusive ? ' · 已暂停 :8046 共享防 11140' : '';
-      notify(`✅ [${targetLabel}] 已切换 ${activePool} → ${row.name}${row.email && row.email !== '-' ? ` (${row.email})` : ''}${verifyHint}${hotHint}${resumeHint}${tabHint}${lockHint}${reloadHint}`, 'success');
+      notify(`✅ [${targetLabel}] 已切换 ${activePool} → ${row.name}${row.email && row.email !== '-' ? ` (${row.email})` : ''}${verifyHint}${uiWorkspaceHint}${hotHint}${resumeHint}${tabHint}${lockHint}${reloadHint}`, 'success');
 
       await Promise.all([refreshSwitchTargets(), loadPool(activePool)]);
       onRefreshOverview();
@@ -3945,8 +4055,9 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
   useEffect(() => {
     if (refreshTick > 0 && activePool) {
       loadPool(activePool, { silent: true });
+      refreshSwitchTargets();
     }
-  }, [refreshTick, activePool]);
+  }, [refreshTick, activePool, refreshSwitchTargets]);
 
   async function startAutoLoginFlow(acct, acctEmail = '', platform = '', customUrl = '') {
     const plat = platform || (activePool === 'google-media' ? 'colab' : activePool);
@@ -3967,6 +4078,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
           flow: res?.flow || null,
           pool: activePool,
           account: acct,
+          email: acctEmail && acctEmail !== '-' ? String(acctEmail).trim() : '',
           platform: plat,
         });
       } else {
@@ -3998,6 +4110,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
           flow: res?.flow || null,
           pool: activePool,
           account: acct,
+          email: acctEmail && acctEmail !== '-' ? String(acctEmail).trim() : '',
           platform: res?.flow?.platform || (activePool === 'antigravity' ? 'google_account' : (activePool === 'google-media' ? 'colab' : activePool)),
         });
       } else {
@@ -4690,7 +4803,14 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
       }
       return true;
     });
-    if (accountSort === 'default') return rows;
+    if (accountSort === 'default') {
+      if (!['antigravity', 'workbuddy', 'chatgpt', 'claude', 'cursor'].includes(activePool)) return rows;
+      return [...rows].sort((a, b) => {
+        const ra = isRowActiveOnHost(a, 'client') ? 0 : (isRowActiveOnHost(a, 'thinkbook_dsh') ? 1 : 2);
+        const rb = isRowActiveOnHost(b, 'client') ? 0 : (isRowActiveOnHost(b, 'thinkbook_dsh') ? 1 : 2);
+        return ra - rb;
+      });
+    }
 
     const num = (v, fallback = 0) => {
       const n = Number(v);
@@ -4759,7 +4879,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
       return 0;
     });
     return sorted;
-  }, [detail, search, statusFilter, quotaFilter, accountSort, activePool, mediaDomainFilter, agyGroupFilter, socialPlatformFilter]);
+  }, [detail, search, statusFilter, quotaFilter, accountSort, activePool, mediaDomainFilter, agyGroupFilter, socialPlatformFilter, clientAppsSnap, localBridges, serverTargets]);
   const sum = detail?.summary || {};
   const summaryValid = sum.valid ?? sum.ok ?? 0;
   const summaryLimited = sum.limited ?? sum.cooldown ?? 0;
@@ -5037,6 +5157,19 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
   const wbGw = detail?.extra?.gateway_8046;
   const codexGw = detail?.extra?.gateway_8047;
   const [showCodexModels, setShowCodexModels] = useState(false);
+  const [poolViewTab, setPoolViewTab] = useState('accounts'); // 'accounts' | 'usage'
+  const [iosPopover, setIosPopover] = useState(null); // null | 'add' | 'more'
+  const iosNavRef = useRef(null);
+  useEffect(() => {
+    if (!iosPopover) return undefined;
+    const onDown = (ev) => {
+      if (iosNavRef.current && !iosNavRef.current.contains(ev.target)) {
+        setIosPopover(null);
+      }
+    };
+    document.addEventListener('mousedown', onDown);
+    return () => document.removeEventListener('mousedown', onDown);
+  }, [iosPopover]);
   const bindings = detail?.extra?.channel_bindings;
 
   function renderWorkbuddyOAuthCard() {
@@ -5177,430 +5310,711 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
 
   return (
     <div className="space-y-4">
-      {/* Pool Header & Policy Controls */}
+      {/* Pure iOS HIG Single-Plugin Header (ZERO shared models / gateway banners!) */}
       {detail && (
-        <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-4 space-y-4">
-          <div className="flex flex-wrap items-start justify-between gap-3">
-            <div>
-              <div className="flex items-center gap-2">
-                <h2 className="text-base font-semibold text-slate-100">{detail.label}</h2>
-                {detail.active && (
-                  <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-300">
-                    Active: {detail.active}
+        <div className="space-y-3">
+        {(() => {
+        const wbCredits = detail?.extra?.workbuddy_credits;
+        const lastRun = checkinReport || wbCredits?.checkin_history?.runs?.[0] || null;
+        const timeStr = `${String(checkinCfgDraft.hour ?? 8).padStart(2, '0')}:${String(checkinCfgDraft.minute ?? 30).padStart(2, '0')}`;
+        const totalCnt = Number(detail.summary?.total || 0);
+        const validPct = totalCnt > 0 ? Math.round((summaryValid / totalCnt) * 100) : 0;
+        const limitedPct = totalCnt > 0 ? Math.round((summaryLimited / totalCnt) * 100) : 0;
+        const invalidPct = totalCnt > 0 ? Math.round((summaryInvalid / totalCnt) * 100) : 0;
+        const disabledPct = totalCnt > 0 ? Math.max(0, 100 - validPct - limitedPct - invalidPct) : 0;
+
+        const asP = detail?.extra?.automation?.auto_switch_policy || {};
+        const rP = detail?.extra?.automation?.router_policy || {};
+        const agyAutoEna = Boolean(asP.enabled);
+        const agyFam = String(rP.family || 'both');
+        const agyThTxt = agyFam === 'claude' ? `C<${rP.claude_5h_threshold ?? 10}%` : `G<${rP.gemini_5h_threshold ?? 10}%`;
+        const agyStAct = detail?.extra?.auto_switch_status?.last_action;
+
+        const isRefreshingTop = activePool === 'antigravity'
+          ? (agyQuotaBusy === '__all__' || agyQuotaBusy === '__batch__' || loading)
+          : activePool === 'workbuddy'
+            ? (creditsBusy === '__all__' || loading)
+            : loading;
+
+        const handleTopRefresh = () => {
+          if (activePool === 'antigravity') {
+            refreshAntigravityQuotas('');
+          } else if (activePool === 'workbuddy') {
+            refreshPoolCredits('workbuddy', '');
+          } else {
+            loadPool(activePool);
+          }
+        };
+
+        return (
+          <div className="space-y-3">
+            <div className="rounded-[26px] border border-slate-800/90 bg-[#0d1322] p-4 sm:p-5 shadow-xl space-y-4">
+              {/* 1. Minimal iOS Navigation Bar (< Back ... [+] [↻] [•••]) */}
+              <div ref={iosNavRef} className="relative flex items-center justify-between gap-2">
+                <div className="flex min-w-0 items-center gap-2">
+                  {onGoHome && (
+                    <button
+                      type="button"
+                      onClick={onGoHome}
+                      className="inline-flex shrink-0 items-center gap-0.5 text-sm font-medium text-cyan-400 transition hover:text-cyan-300"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                      <span>账号池</span>
+                    </button>
+                  )}
+                  <PlatformLogo id={activePool} size="sm" />
+                  <span className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 sm:inline-flex">
+                    <ShieldCheck className="h-3 w-3" /> 官方插件
                   </span>
-                )}
-              </div>
-              <p className="mt-1 text-xs text-slate-400 tabular-nums">
-                总计 {detail.summary.total} · 有效 <span className="text-emerald-400">{summaryValid}</span> · 受限/冷却{' '}
-                <span className="text-amber-400">{summaryLimited}</span> · 无效需重登{' '}
-                <span className="text-rose-400">{summaryInvalid}</span> · 禁用 {summaryDisabled}
-                {detail.summary.total > 0 && (
-                  <span className="ml-2 text-slate-500">
-                    (有效率 {Math.round((summaryValid / detail.summary.total) * 100)}%)
-                  </span>
-                )}
-              </p>
-              {detail.summary.total > 0 && (
-                <div className="mt-2 flex h-2 w-full max-w-md overflow-hidden rounded-full bg-slate-800/90">
-                  {summaryValid > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setStatusFilter('valid')}
-                      title={`有效: ${summaryValid}`}
-                      style={{ width: `${(summaryValid / detail.summary.total) * 100}%` }}
-                      className="h-full bg-emerald-500 transition-opacity hover:opacity-80"
-                    />
-                  )}
-                  {summaryLimited > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setStatusFilter('limited')}
-                      title={`受限/冷却: ${summaryLimited}`}
-                      style={{ width: `${(summaryLimited / detail.summary.total) * 100}%` }}
-                      className="h-full bg-amber-500 transition-opacity hover:opacity-80"
-                    />
-                  )}
-                  {summaryInvalid > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setStatusFilter('invalid')}
-                      title={`无效需重登: ${summaryInvalid}`}
-                      style={{ width: `${(summaryInvalid / detail.summary.total) * 100}%` }}
-                      className="h-full bg-rose-500 transition-opacity hover:opacity-80"
-                    />
-                  )}
-                  {summaryDisabled > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => setStatusFilter('disabled')}
-                      title={`已禁用: ${summaryDisabled}`}
-                      style={{ width: `${(summaryDisabled / detail.summary.total) * 100}%` }}
-                      className="h-full bg-slate-600 transition-opacity hover:opacity-80"
-                    />
-                  )}
                 </div>
-              )}
-            </div>
-            <div className="flex flex-wrap items-center gap-2">
-              {activePool === 'antigravity' && (
-                <>
-                  <ActionBtn
-                    variant="primary"
-                    onClick={() => runSmartPickAgy('client')}
-                    loading={agyBusyKey === 'smart:client'}
-                    title="按已保存策略（含指定允许分组与阈值）立即挑选额度最饱满的可用号，无感热重载切到本机"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" />
-                    一键切最优 Pro 号
-                  </ActionBtn>
-                  <ActionBtn
-                    onClick={() => openAgyHub('strategy')}
-                    title="配置允许选号的业务分组、排除分组、Pro 四线阈值与本机自动切号守护"
-                  >
-                    <Clock className="h-3.5 w-3.5 text-amber-300" />
-                    智慧调度设置
-                    {Array.isArray(detail?.extra?.automation?.router_policy?.allowed_groups)
-                      && detail.extra.automation.router_policy.allowed_groups.length > 0 && (
-                        <span className="ml-1 rounded bg-cyan-500/20 px-1 py-0.2 text-[10px] text-cyan-200">
-                          {detail.extra.automation.router_policy.allowed_groups.length === 1
-                            ? (detail.extra.automation.router_policy.allowed_groups[0] === '__ungrouped__' ? '仅未分组' : `仅${detail.extra.automation.router_policy.allowed_groups[0]}`)
-                            : `仅${detail.extra.automation.router_policy.allowed_groups.length}组`}
-                        </span>
+
+                <div className="flex shrink-0 items-center gap-2">
+                  {/* [+] Add / Import Popover */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setIosPopover((v) => (v === 'add' ? null : 'add'))}
+                      title="新增 / 导入账号"
+                      className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition ${
+                        iosPopover === 'add'
+                          ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                          : 'border-slate-700/80 bg-[#151e33] text-cyan-400 hover:bg-[#1b2742]'
+                      }`}
+                    >
+                      {(syncingGmails || batchHarvestingChrome || syncingGoogle)
+                        ? <RefreshCw className="h-3.5 w-3.5 animate-spin text-cyan-300" />
+                        : <Plus className="h-4 w-4" />}
+                    </button>
+                    {iosPopover === 'add' && (
+                      <div className="absolute right-0 top-full z-40 mt-2 w-56 overflow-hidden rounded-2xl border border-slate-700/90 bg-[#101829]/95 shadow-2xl backdrop-blur-xl divide-y divide-slate-800/80 text-xs">
+                        {supportsRelogin && (
+                          <button
+                            type="button"
+                            onClick={() => { setIosPopover(null); openGmailImportModal({ mode: 'sealed' }); }}
+                            className="flex w-full items-center justify-between px-4 py-2.5 text-left font-medium text-slate-100 hover:bg-slate-800/80"
+                          >
+                            <span className="inline-flex items-center gap-2"><Lock className="h-3.5 w-3.5 text-cyan-300" /> 导入固化 Gmail</span>
+                            <span className="text-[10px] text-cyan-300">推荐</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setIosPopover(null);
+                            if (wbOauthSession && wbOauthSession.status !== 'waiting') dismissWorkbuddyOAuth();
+                            setAddOpen(true);
+                          }}
+                          className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-100 hover:bg-slate-800/80"
+                        >
+                          <UserPlus className="h-3.5 w-3.5 text-emerald-300" /> 手动新增账号
+                        </button>
+                        {isWebPool && (
+                          <>
+                            <button
+                              type="button"
+                              disabled={syncingGmails}
+                              onClick={() => { setIosPopover(null); syncPoolFromGmails(activePool); }}
+                              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <RefreshCw className={`h-3.5 w-3.5 text-emerald-300 ${syncingGmails ? 'animate-spin' : ''}`} />
+                              {syncingGmails ? '同步 Gmail 中...' : '同步全部邮箱 Gmail'}
+                            </button>
+                            <button
+                              type="button"
+                              disabled={batchHarvestingChrome}
+                              onClick={() => { setIosPopover(null); batchHarvestChromeForPool(); }}
+                              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-50"
+                            >
+                              <Sparkles className={`h-3.5 w-3.5 text-amber-300 ${batchHarvestingChrome ? 'animate-pulse' : ''}`} />
+                              {batchHarvestingChrome ? 'ThinkBook 采集中...' : 'ThinkBook Chrome 采集'}
+                            </button>
+                            {activePool === 'google-web' && (
+                              <button
+                                type="button"
+                                disabled={syncingGoogle}
+                                onClick={() => { setIosPopover(null); syncGoogleFromGemini(); }}
+                                className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-50"
+                              >
+                                <RefreshCw className={`h-3.5 w-3.5 text-cyan-300 ${syncingGoogle ? 'animate-spin' : ''}`} />
+                                {syncingGoogle ? '从 Gemini 同步中...' : '从 Gemini Web 同步'}
+                              </button>
+                            )}
+                          </>
+                        )}
+                      </div>
                     )}
+                  </div>
+
+                  {/* [↻] Refresh Quota / Pool */}
+                  <button
+                    type="button"
+                    onClick={handleTopRefresh}
+                    disabled={isRefreshingTop}
+                    title={activePool === 'antigravity' ? '并发刷新全池实时额度' : activePool === 'workbuddy' ? '刷新全池官方积分' : '重新读取当前账号池'}
+                    className="flex h-8 w-8 items-center justify-center rounded-full border border-slate-700/80 bg-[#151e33] text-slate-200 transition hover:bg-[#1b2742] disabled:opacity-60"
+                  >
+                    <RefreshCw className={`h-3.5 w-3.5 ${isRefreshingTop ? 'animate-spin text-cyan-300' : ''}`} />
+                  </button>
+
+                  {/* [•••] Secondary Account-Scoped Tools Popover (ZERO shared model/gateway items!) */}
+                  <div className="relative">
+                    <button
+                      type="button"
+                      onClick={() => setIosPopover((v) => (v === 'more' ? null : 'more'))}
+                      title="更多账号操作"
+                      className={`relative flex h-8 w-8 items-center justify-center rounded-full border transition ${
+                        iosPopover === 'more'
+                          ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                          : 'border-slate-700/80 bg-[#151e33] text-slate-200 hover:bg-[#1b2742]'
+                      }`}
+                    >
+                      {cleaningShells
+                        ? <RefreshCw className="h-3.5 w-3.5 animate-spin text-amber-300" />
+                        : <MoreHorizontal className="h-4 w-4" />}
+                    </button>
+                    {iosPopover === 'more' && (
+                      <div className="absolute right-0 top-full z-40 mt-2 w-56 overflow-hidden rounded-2xl border border-slate-700/90 bg-[#101829]/95 shadow-2xl backdrop-blur-xl divide-y divide-slate-800/80 text-xs">
+                        {activePool === 'antigravity' && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => { setIosPopover(null); openAgyHub('strategy'); }}
+                              className="flex w-full items-center justify-between px-4 py-2.5 text-left text-slate-100 hover:bg-slate-800/80"
+                            >
+                              <span className="inline-flex items-center gap-2"><Clock className="h-3.5 w-3.5 text-amber-300" /> 智慧调度设置</span>
+                              <span className={`text-[10px] ${agyAutoEna ? 'text-emerald-300' : 'text-slate-500'}`}>{agyAutoEna ? 'ON' : 'OFF'}</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setIosPopover(null); doPoolProbe(); }}
+                              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                            >
+                              <Activity className="h-3.5 w-3.5 text-cyan-300" /> ECS 校准
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setIosPopover(null); openAgyHub('recycle'); }}
+                              className="flex w-full items-center justify-between px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                            >
+                              <span className="inline-flex items-center gap-2"><RotateCcw className="h-3.5 w-3.5 text-cyan-300" /> 回收站</span>
+                              <span className="font-mono text-[10px] text-slate-400">{detail?.extra?.recycle_bin_count ?? 0}</span>
+                            </button>
+                          </>
+                        )}
+                        {activePool === 'workbuddy' && (
+                          <button
+                            type="button"
+                            onClick={() => { setIosPopover(null); doPoolProbe(); }}
+                            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                          >
+                            <Activity className="h-3.5 w-3.5 text-cyan-300" /> 在线探活
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => { setIosPopover(null); loadPool(activePool); }}
+                          className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                        >
+                          <RefreshCw className="h-3.5 w-3.5 text-slate-300" /> 重新加载账号列表
+                        </button>
+                        {isWebPool && (
+                          <button
+                            type="button"
+                            disabled={cleaningShells}
+                            onClick={() => { setIosPopover(null); cleanupPoolShellsAndSync(activePool); }}
+                            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80 disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <Trash2 className="h-3.5 w-3.5 text-amber-300" />
+                            {cleaningShells ? '清理空壳并同步中...' : '清理空壳并同步固化'}
+                          </button>
+                        )}
+                        {supportsAndroidRecovery && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setIosPopover(null);
+                                const next = !androidRecoveryOpen;
+                                setAndroidRecoveryOpen(next);
+                                if (next) loadAndroidStatus(true);
+                              }}
+                              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                            >
+                              <ShieldCheck className="h-3.5 w-3.5 text-amber-300" />
+                              {androidRecoveryOpen ? '收起扫码恢复' : 'Google 扫码发短信恢复'}
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => { setIosPopover(null); setRemoteDesktopOpen((v) => !v); }}
+                              className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                            >
+                              <Monitor className="h-3.5 w-3.5 text-cyan-300" />
+                              {remoteDesktopOpen ? '隐藏实时桌面' : '实时交互桌面'}
+                            </button>
+                          </>
+                        )}
+                        {editableFields.filter((f) => f !== 'prefer_accounts').length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => { setIosPopover(null); setShowSwitchAndPolicy((v) => !v); }}
+                            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                          >
+                            <Shield className="h-3.5 w-3.5 text-slate-300" />
+                            {showSwitchAndPolicy ? '收起池调度策略' : '池调度策略'}
+                          </button>
+                        )}
+                        {onOpenPluginStore && (
+                          <button
+                            type="button"
+                            onClick={() => { setIosPopover(null); onOpenPluginStore(); }}
+                            className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-cyan-300 hover:bg-slate-800/80"
+                          >
+                            <Store className="h-3.5 w-3.5" /> 管理插件 / 市场
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </div>
+                </div>
+              </div>
+
+              {/* 2. iOS Large Bold Title + SINGLE Primary CTA */}
+              <div className="flex flex-wrap items-end justify-between gap-3">
+                <div className="min-w-0 space-y-1">
+                  <h1 className="truncate text-2xl font-bold tracking-tight text-slate-50">
+                    {SHORT_LABEL[activePool] || detail.label}
+                  </h1>
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-slate-400">
                     {(() => {
-                      const autoEna = Boolean(detail?.extra?.automation?.auto_switch_policy?.enabled);
-                      const rP = detail?.extra?.automation?.router_policy || {};
-                      const fam = String(rP.family || 'both');
-                      const thTxt = fam === 'claude' ? `C<${rP.claude_5h_threshold ?? 10}%` : `G<${rP.gemini_5h_threshold ?? 10}%`;
-                      const stAct = detail?.extra?.auto_switch_status?.last_action;
-                      if (!autoEna) {
-                        return <span className="ml-1 rounded bg-slate-800 px-1 py-0.2 text-[10px] text-slate-400">自动OFF</span>;
+                      const isDesktopPool = ['antigravity', 'workbuddy', 'chatgpt', 'claude', 'cursor'].includes(activePool);
+                      const allRows = detail?.accounts || [];
+                      if (!isDesktopPool) {
+                        const webAct = detail.active || serverTargets?.targets?.[activePool]?.active_account || '';
+                        if (!webAct) return null;
+                        return (
+                          <span>
+                            正在使用 <strong className="font-mono text-slate-100">{webAct}</strong>
+                          </span>
+                        );
                       }
+                      const clientRow = allRows.find((r) => isRowActiveOnHost(r, 'client'));
+                      const clientSt = clientAppsSnap?.apps?.[activePool] || localBridges?.companion?.apps?.[activePool] || localBridges?.dsh?.apps?.[activePool] || null;
+                      const agyAutoSt = activePool === 'antigravity' ? (detail?.extra?.auto_switch_status || null) : null;
+                      let clientLabel = '';
+                      let clientEmail = '';
+                      if (clientRow) {
+                        clientLabel = clientRow.name;
+                        clientEmail = clientRow.email && clientRow.email !== '-' ? clientRow.email : '';
+                      } else if (activePool === 'antigravity' && (agyAutoSt?.active_account || agyAutoSt?.active_email)) {
+                        clientLabel = agyAutoSt.active_account || agyAutoSt.active_email;
+                        clientEmail = agyAutoSt.active_email || '';
+                      } else if (clientSt?.logged_in) {
+                        if (activePool === 'claude') {
+                          clientLabel = clientSt.oauth_email || (clientSt.base_url?.includes('8046') ? `网关 :8046 · ${clientSt.model || ''}`.trim() : (clientSt.key_mask || 'API Key'));
+                        } else if (activePool === 'chatgpt' && clientSt.auth_mode === 'apikey' && !clientSt.email) {
+                          clientLabel = 'API 网关模式';
+                        } else {
+                          clientLabel = clientSt.email || clientSt.ide_email || clientSt.cli_email || '';
+                        }
+                      }
+
+                      const serverRow = allRows.find((r) => r.server_cli_active) || allRows.find((r) => r.server_active);
+                      const serverSt = serverTargets?.apps?.[activePool] || detail?.extra?.active_server || null;
+                      let serverLabel = '';
+                      let serverTag = '服务器';
+                      if (serverRow) {
+                        serverLabel = serverRow.name;
+                        if (activePool === 'antigravity' && serverRow.server_ide_active && !serverRow.server_cli_active) {
+                          serverTag = '服务器 IDE';
+                        }
+                      } else if (activePool === 'claude' && serverSt?.logged_in && serverSt?.base_url?.includes('8046')) {
+                        serverLabel = `网关 :8046 · ${serverSt.model || ''}`.trim();
+                      } else if (activePool === 'chatgpt' && serverSt?.logged_in && serverSt?.auth_mode === 'apikey') {
+                        serverLabel = 'API 网关模式';
+                      } else if (detail.active) {
+                        serverLabel = detail.active;
+                      }
+
+                      const sameHostAcct = Boolean(clientLabel && serverLabel && (clientLabel === serverLabel || (clientRow && serverRow && clientRow.name === serverRow.name)));
                       return (
-                        <span className={`ml-1 rounded px-1 py-0.2 text-[10px] ${
-                          stAct === 'none_available'
-                            ? 'bg-amber-500/20 text-amber-300'
-                            : 'bg-emerald-500/20 text-emerald-300'
-                        }`}>
-                          {stAct === 'none_available' ? `无候选 · ${thTxt}` : `自动ON · ${thTxt}`}
-                        </span>
+                        <>
+                          {clientLabel && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/35 bg-cyan-500/12 px-2 py-0.5 text-[11px] text-cyan-200" title={clientEmail || clientLabel}>
+                              💻 {sameHostAcct ? '本机 & 服务器' : '本机正在使用'}{' '}
+                              <strong className="font-mono text-cyan-100">{clientLabel}</strong>
+                              {clientEmail && clientEmail !== clientLabel && (
+                                <span className="hidden sm:inline text-cyan-300/75 font-mono text-[10px]">({clientEmail})</span>
+                              )}
+                            </span>
+                          )}
+                          {serverLabel && !sameHostAcct && (
+                            <span className="inline-flex items-center gap-1 rounded-full border border-slate-700/90 bg-slate-900/90 px-2 py-0.5 text-[11px] text-slate-300" title={`${serverTag}: ${serverLabel}`}>
+                              🖥️ {serverTag} <strong className="font-mono text-slate-100">{serverLabel}</strong>
+                            </span>
+                          )}
+                        </>
                       );
                     })()}
-                  </ActionBtn>
-                </>
-              )}
-              <ActionBtn
-                variant="success"
-                onClick={() => {
-                  if (wbOauthSession && wbOauthSession.status !== 'waiting') {
-                    dismissWorkbuddyOAuth();
-                  }
-                  setAddOpen(true);
-                }}
-                title="新增账号：录入邮箱密码/2FA、或在本机隔离 Chrome 弹窗登录后自动采集入池"
-              >
-                <UserPlus className="h-3.5 w-3.5" /> 新增账号
-              </ActionBtn>
-              {activePool === 'antigravity' ? (
-                <ActionBtn
-                  variant="default"
-                  onClick={() => refreshAntigravityQuotas('')}
-                  loading={agyQuotaBusy === '__all__' || agyQuotaBusy === '__batch__'}
-                  title="一键并发刷新全池全部账号实时 Gemini/Claude 5h + 周额度与倒计时"
-                >
-                  <Coins className="h-3.5 w-3.5 text-emerald-300" />
-                  {agyQuotaBusy === '__all__'
-                    ? (agyQuotaProgress ? `刷新额度 ${agyQuotaProgress.completed ?? 0}/${agyQuotaProgress.total || '?'}` : '刷新额度中...')
-                    : (agyQuotaBusy === '__batch__'
-                      ? (agyQuotaProgress ? `批量刷新 ${agyQuotaProgress.completed ?? 0}/${agyQuotaProgress.total || '?'}` : '批量刷新中...')
-                      : '刷新额度')}
-                </ActionBtn>
-              ) : (
-                <ActionBtn
-                  variant="primary"
-                  onClick={doPoolProbe}
-                  loading={probing}
-                  title="逐个检测当前账号池账号是否可正常对话响应"
-                >
-                  <Activity className="h-3.5 w-3.5" /> 在线探活
-                </ActionBtn>
-              )}
-              <ActionBtn
-                onClick={() => loadPool(activePool)}
-                loading={loading}
-                title="重新读取当前账号池列表与健康缓存"
-              >
-                <RefreshCw className="h-3.5 w-3.5" /> 刷新
-              </ActionBtn>
-              <ActionBtn
-                variant={showMoreWebTools ? 'primary' : 'default'}
-                onClick={() => setShowMoreWebTools((v) => !v)}
-                title="展开或收起导入、校准、调度策略与维护工具"
-              >
-                {showMoreWebTools ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                更多工具
-                {activePool === 'antigravity' && detail?.extra?.automation?.auto_switch_policy?.enabled && (
-                  <span className="ml-1 rounded bg-emerald-500/20 px-1 py-0.2 text-[10px] text-emerald-300">自动ON</span>
-                )}
-              </ActionBtn>
-            </div>
-          </div>
-
-          {detail?.extra?.usage_7d_summary && (
-            <PoolUsage7dSummaryBar
-              summary={detail.extra.usage_7d_summary}
-              poolName={activePool}
-              quotaFilter={quotaFilter}
-              onSelectQuotaFilter={setQuotaFilter}
-              onOpenAgyUsageModal={activePool === 'antigravity' ? () => openAgyHub('usage7d') : null}
-            />
-          )}
-
-          {detail?.extra?.free_plugin && detail.extra.free_plugin.id && (() => {
-            const fp = detail.extra.free_plugin;
-            const urls = fp.urls || {};
-            return (
-              <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
-                fp.web_only ? 'border-amber-500/40 bg-amber-500/[0.06]' : 'border-slate-800 bg-[#0b101c]'
-              }`}>
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <PlatformPluginIcon id={fp.id} size="sm" />
-                  <span className="font-semibold text-slate-100 shrink-0">{fp.name}</span>
-                  <span className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-medium ${
-                    fp.low_quota
-                      ? 'border-rose-500/45 bg-rose-500/15 text-rose-200'
-                      : fp.web_only
-                        ? 'border-amber-500/45 bg-amber-500/15 text-amber-200'
-                        : 'border-sky-500/35 bg-sky-500/10 text-sky-200'
-                  }`} title={fp.low_quota_warning || fp.app_support_note || ''}>
-                    {fp.low_quota ? (fp.low_quota_badge || '⚠️ 极低额度 · 仅够1~3轮') : (fp.scheduling_badge || (fp.web_only ? '仅限网页对话 · 无 API / 无 App' : 'API 直连调度 · 无独立 App'))}
-                  </span>
-                  <span className="truncate text-[11px] text-slate-400" title={fp.low_quota_warning || fp.app_support_note || fp.short_desc || fp.daily_quota}>
-                    {fp.low_quota ? (fp.low_quota_warning || fp.short_desc) : (fp.web_only ? (fp.web_only_warning || fp.app_support_note || fp.short_desc) : (fp.short_desc || fp.daily_quota))}
-                  </span>
+                    {activePool === 'antigravity' && (
+                      <button
+                        type="button"
+                        onClick={() => openAgyHub('strategy')}
+                        className={`rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition hover:opacity-90 ${
+                          !agyAutoEna
+                            ? 'border-slate-700 bg-slate-900 text-slate-400'
+                            : agyStAct === 'none_available'
+                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-300'
+                              : 'border-emerald-500/35 bg-emerald-500/15 text-emerald-300'
+                        }`}
+                      >
+                        {!agyAutoEna ? '自动调度 OFF' : agyStAct === 'none_available' ? `无候选 · ${agyThTxt}` : `自动调度 ON · ${agyThTxt}`}
+                      </button>
+                    )}
+                    {activePool === 'workbuddy' && wbCredits && (
+                      <span className="font-mono text-emerald-300 tabular-nums">
+                        有效积分 {fmtQuotaNum(wbCredits.valid_remaining ?? 0)} / {fmtQuotaNum(wbCredits.valid_total ?? 0)}
+                      </span>
+                    )}
+                    {activePool === 'antigravity' && (agyQuotaBusy === '__all__' || agyQuotaBusy === '__batch__') && (
+                      <span className="text-cyan-300 tabular-nums">
+                        刷新额度 {agyQuotaProgress?.completed ?? 0}/{agyQuotaProgress?.total || '?'}
+                      </span>
+                    )}
+                    {(syncingGmails || batchHarvestingChrome || syncingGoogle || cleaningShells) && (
+                      <span className="inline-flex items-center gap-1 rounded-full border border-cyan-500/35 bg-cyan-500/15 px-2 py-0.5 text-[10.5px] font-medium text-cyan-200">
+                        <RefreshCw className="h-3 w-3 animate-spin" />
+                        {syncingGmails
+                          ? '正在同步邮箱 Gmail...'
+                          : batchHarvestingChrome
+                            ? '正在采集 ThinkBook Chrome...'
+                            : syncingGoogle
+                              ? '正在从 Gemini Web 同步...'
+                              : '正在清理空壳并同步固化...'}
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                  {urls.home_url && (
-                    <ActionBtn onClick={() => window.open(urls.home_url, "_blank", "noopener,noreferrer")}>
-                      <ExternalLink className="h-3 w-3 text-cyan-300" /> 官网
-                    </ActionBtn>
-                  )}
-                  {urls.api_key_url && (
-                    <ActionBtn onClick={() => window.open(urls.api_key_url, "_blank", "noopener,noreferrer")}>
-                      <KeyRound className="h-3 w-3 text-amber-300" /> API Key 页
-                    </ActionBtn>
-                  )}
-                  <ActionBtn
-                    variant="primary"
-                    loading={openingAcct === "__plugin_preview__"}
-                    onClick={async () => {
-                      setOpeningAcct("__plugin_preview__");
-                      try {
-                        const res = await apiFetch(`/api/free-plugins/${encodeURIComponent(activePool)}/open-web`, {
-                          method: "POST",
-                          body: JSON.stringify({ url_kind: "home_url", target: "recovery" }),
-                        });
-                        if (onOpenRemoteDesktop) {
-                          onOpenRemoteDesktop({
-                            target: res?.target || "recovery",
-                            session: res?.session || null,
-                            pool: activePool,
-                            account: res?.session?.account || "_preview",
-                          });
-                        }
-                      } catch (e) {
-                        notify(`打开网页失败: ${e.message}`, "error");
-                      } finally {
-                        setOpeningAcct("");
-                      }
-                    }}
-                  >
-                    <Monitor className="h-3 w-3" /> :98 打开网页
-                  </ActionBtn>
-                  {onSelectPool && (
-                    <ActionBtn
-                      onClick={() => {
-                        try { sessionStorage.setItem("agui.free_plugin_detail", fp.id); } catch {}
-                        onSelectPool("free-plugins");
-                      }}
-                    >
-                      插件详情
-                    </ActionBtn>
-                  )}
-                  <ActionBtn
-                    loading={openingAcct === "__plugin_uninstall__"}
-                    onClick={async () => {
-                      setOpeningAcct("__plugin_uninstall__");
-                      try {
-                        await apiFetch(`/api/free-plugins/${encodeURIComponent(activePool)}/uninstall`, {
-                          method: "POST",
-                          body: "{}",
-                        });
-                        if (onRefreshOverview) await onRefreshOverview(true);
-                        if (notify) notify(`已从账号池卸载「${fp.name}」（已存凭据保留，随时可在平台插件重装）`, "success");
-                        if (onSelectPool) onSelectPool("free-plugins");
-                      } catch (e) {
-                        if (notify) notify(`卸载失败: ${e.message}`, "error");
-                      } finally {
-                        setOpeningAcct("");
-                      }
-                    }}
-                    title={fp.web_only ? "卸载该仅网页插件，隐藏对应账号池与模型" : "卸载该插件"}
-                  >
-                    <Power className="h-3 w-3 text-rose-300" /> 卸载插件
-                  </ActionBtn>
-                </div>
-              </div>
-            );
-          })()}
 
-          {detail?.extra?.pool_quota_summary && activePool !== 'workbuddy' && activePool !== 'antigravity' && (() => {
-            const pqs = detail.extra.pool_quota_summary;
-            return (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2 text-xs">
-                <div className="flex flex-wrap items-center gap-2 min-w-0">
-                  <Coins className="h-3.5 w-3.5 text-emerald-300 shrink-0" />
-                  <span className="font-semibold text-emerald-200 shrink-0">账号池额度:</span>
-                  <span className="text-slate-200 tabular-nums">{pqs.headline}</span>
-                  {pqs.updated_at && (
-                    <span className="text-[10px] text-slate-500 tabular-nums">· 同步 {fmtTs(pqs.updated_at)}</span>
-                  )}
-                </div>
-                {pqs.supports_refresh && (
-                  <ActionBtn
-                    size="xs"
-                    variant="secondary"
-                    disabled={creditsBusy !== ''}
-                    onClick={() => refreshPoolCredits(activePool, '')}
+                {/* Single clean primary action pill */}
+                {activePool === 'antigravity' ? (
+                  <button
+                    type="button"
+                    disabled={agyBusyKey === 'smart:client'}
+                    onClick={() => runSmartPickAgy('client')}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-cyan-400 disabled:opacity-60"
                   >
-                    <RefreshCw className={`h-3 w-3 ${creditsBusy === '__all__' ? 'animate-spin' : ''}`} />
-                    {creditsBusy === '__all__' ? '刷新中...' : '刷新实时额度'}
-                  </ActionBtn>
-                )}
-              </div>
-            );
-          })()}
-
-          {showMoreWebTools && (
-            <div className="flex flex-wrap items-center gap-2 rounded-xl border border-slate-800/90 bg-[#0b1120] px-3 py-2.5">
-              <span className="text-[11px] font-medium text-slate-400 mr-1">高级与维护工具:</span>
-              {supportsRelogin && (
-                <ActionBtn
-                  variant="default"
-                  onClick={() => openGmailImportModal({ mode: 'sealed' })}
-                  loading={startingImportSlot === '__all__' || activePoolToolJobs.some((x) => x.kind === 'import' && x.job?.status === 'running' && !(x.accounts || []).length)}
-                  title="将已固化 Gmail 或邮箱+密码+2FA 批量自动登录导入当前账号池"
-                >
-                  <Lock className="h-3.5 w-3.5 text-cyan-300" /> 导入已固化 Gmail
-                </ActionBtn>
-              )}
-              {activePool === 'antigravity' && (
-                <>
-                  <ActionBtn
+                    <Sparkles className="h-3.5 w-3.5" />
+                    {agyBusyKey === 'smart:client' ? '挑选切换中...' : '一键切最优 Pro'}
+                  </button>
+                ) : activePool === 'workbuddy' ? (
+                  <button
+                    type="button"
+                    disabled={checkinBusy !== ''}
+                    onClick={() => runWorkbuddyCheckin('')}
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-emerald-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-emerald-400 disabled:opacity-60"
+                  >
+                    <CalendarCheck className="h-3.5 w-3.5" />
+                    {checkinBusy === '__all__' ? '领分中...' : '立即领分 / 签到'}
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    disabled={probing}
                     onClick={doPoolProbe}
-                    loading={probing}
-                    title="向 ECS 查询当前全部 Antigravity 账号在线健康与额度状态"
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-cyan-400 disabled:opacity-60"
                   >
-                    <Activity className="h-3.5 w-3.5 text-cyan-300" /> ECS 校准
-                  </ActionBtn>
+                    <Activity className="h-3.5 w-3.5" />
+                    {probing ? '探活中...' : '在线探活'}
+                  </button>
+                )}
+              </div>
 
-                  <ActionBtn
-                    onClick={() => openAgyHub('recycle')}
-                    title="查看软删除回收站，支持一键无损还原账号与 Token"
+              {/* 3. Apple Wallet-Style Status Card (Numbers DOUBLE as Filter Buttons!) */}
+              <div className="space-y-3 rounded-2xl border border-slate-800/80 bg-[#080d18] p-3.5">
+                {totalCnt > 0 && (
+                  <div className="flex h-2 w-full overflow-hidden rounded-full bg-slate-800/90">
+                    {summaryValid > 0 && <div style={{ width: `${validPct}%` }} className="h-full bg-emerald-500" />}
+                    {summaryLimited > 0 && <div style={{ width: `${limitedPct}%` }} className="h-full bg-amber-500" />}
+                    {summaryInvalid > 0 && <div style={{ width: `${invalidPct}%` }} className="h-full bg-rose-500" />}
+                    {summaryDisabled > 0 && <div style={{ width: `${disabledPct}%` }} className="h-full bg-slate-600" />}
+                  </div>
+                )}
+                <div className={`grid gap-2 text-center ${summaryDisabled > 0 ? 'grid-cols-5' : 'grid-cols-4'}`}>
+                  {[
+                    { id: 'all', label: '全部', val: totalCnt, cls: 'text-slate-100' },
+                    { id: 'valid', label: '有效', val: summaryValid, cls: 'text-emerald-400' },
+                    { id: 'limited', label: '冷却', val: summaryLimited, cls: 'text-amber-400' },
+                    { id: 'invalid', label: '需重登', val: summaryInvalid, cls: 'text-rose-400' },
+                    ...(summaryDisabled > 0 ? [{ id: 'disabled', label: '禁用', val: summaryDisabled, cls: 'text-slate-400' }] : []),
+                  ].map((m) => {
+                    const isAct = statusFilter === m.id;
+                    return (
+                      <button
+                        key={m.id}
+                        type="button"
+                        onClick={() => { setStatusFilter(m.id); setPoolViewTab('accounts'); }}
+                        className={`rounded-xl border py-2 transition ${
+                          isAct
+                            ? 'border-cyan-500/45 bg-[#121c33] shadow-sm'
+                            : 'border-transparent hover:bg-slate-800/50'
+                        }`}
+                      >
+                        <div className={`font-mono text-base font-bold tabular-nums ${m.cls}`}>{m.val}</div>
+                        <div className="text-[11px] text-slate-400">{m.label}</div>
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {/* 4. Authentic iOS Segmented Control (Strictly 2 Pure Account Tabs: 账号 | 用量) */}
+              <div className="grid grid-cols-2 rounded-xl border border-slate-800/80 bg-[#070b14] p-1 text-xs">
+                {[
+                  { id: 'accounts', label: '账号' },
+                  { id: 'usage', label: '用量' },
+                ].map((t) => (
+                  <button
+                    key={t.id}
+                    type="button"
+                    onClick={() => setPoolViewTab(t.id)}
+                    className={`rounded-lg py-1.5 transition ${
+                      poolViewTab === t.id
+                        ? 'bg-[#17223a] font-semibold text-slate-100 shadow-sm'
+                        : 'text-slate-400 hover:text-slate-200'
+                    }`}
                   >
-                    <RotateCcw className="h-3.5 w-3.5 text-cyan-300" />
-                    回收站 ({detail?.extra?.recycle_bin_count ?? 0})
-                  </ActionBtn>
-                </>
-              )}
-              {isWebPool && (
-                <>
-                  <ActionBtn
-                    variant="success"
-                    onClick={() => syncPoolFromGmails(activePool)}
-                    loading={syncingGmails}
-                    title="扫描邮箱目录全部 Gmail 为其生成或补齐槽位并复制已有会话"
-                  >
-                    <RefreshCw className="h-3.5 w-3.5" /> 同步全部邮箱 Gmail
-                  </ActionBtn>
-                  <ActionBtn
-                    variant="primary"
-                    onClick={() => cleanupPoolShellsAndSync(activePool)}
-                    loading={cleaningShells}
-                    title="删除当前池只有匿名 NID 却无登录态的 Chrome 空壳缓存，并同步 Master Vault 通行证"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" /> 清理空壳并同步固化
-                  </ActionBtn>
-                  <ActionBtn
-                    variant="success"
-                    onClick={batchHarvestChromeForPool}
-                    loading={batchHarvestingChrome || activePoolToolJobs.some((x) => x.kind === 'seal' && x.job?.status === 'running')}
-                    title="一次性解密 ThinkBook 本机 Chrome 所有已登录账号，写入 Master Vault 并同步 4 池"
-                  >
-                    <Sparkles className="h-3.5 w-3.5" /> ThinkBook Chrome 批量采集
-                  </ActionBtn>
-                  {activePool === 'google-web' && (
-                    <ActionBtn
-                      variant="success"
-                      onClick={syncGoogleFromGemini}
-                      loading={syncingGoogle}
-                      title="直接从 Gemini Web 池克隆已登录账号槽位到 Google AI Mode 池"
-                    >
-                      <RefreshCw className="h-3.5 w-3.5" /> 从 Gemini Web 同步账号
-                    </ActionBtn>
+                    {t.label}
+                  </button>
+                ))}
+              </div>
+
+              {/* Usage Tab Content (Account-scoped 7d stats & WorkBuddy daily check-in schedule) */}
+              {poolViewTab === 'usage' && (
+                <div className="space-y-3 pt-1">
+                  {detail?.extra?.usage_7d_summary ? (
+                    <PoolUsage7dSummaryBar
+                      summary={detail.extra.usage_7d_summary}
+                      poolName={activePool}
+                      quotaFilter={quotaFilter}
+                      onSelectQuotaFilter={(nextF) => { setQuotaFilter(nextF); setPoolViewTab('accounts'); }}
+                      onOpenAgyUsageModal={activePool === 'antigravity' ? () => openAgyHub('usage7d') : null}
+                    />
+                  ) : (
+                    <div className="rounded-xl border border-slate-800 bg-[#080d18] px-4 py-3 text-xs text-slate-400">
+                      当前账号池暂无 7 天用量统计明细。
+                    </div>
                   )}
-                </>
-              )}
-              {activePool !== 'workbuddy' && activePool !== 'chatgpt' && (
-                <ActionBtn
-                  onClick={() => {
-                    const nextOpen = !showSharedModelsDrawer;
-                    setShowSharedModelsDrawer(nextOpen);
-                    if (nextOpen) probePoolModels(activePool);
-                  }}
-                  loading={modelsProbeBusy}
-                  title="查看并实时探测该池桥接共享模型的在线可用列表"
-                >
-                  <Sparkles className="h-3.5 w-3.5 text-cyan-300" />
-                  {showSharedModelsDrawer ? '收起共享模型' : `共享模型目录 (${sharedModelsInfo?.models_count ?? sharedModelsInfo?.models?.length ?? 0})`}
-                </ActionBtn>
-              )}
-              {supportsAndroidRecovery && (
-                <>
-                  <ActionBtn
-                    variant={androidRecoveryOpen ? 'warning' : 'default'}
-                    onClick={() => {
-                      const next = !androidRecoveryOpen;
-                      setAndroidRecoveryOpen(next);
-                      if (next) loadAndroidStatus(true);
-                    }}
-                    title="当 Google 触发 g.co/verify 扫码或短信验证时，打开二维码降级/安卓模拟器恢复面板"
-                  >
-                    <ShieldCheck className="h-3.5 w-3.5" />
-                    {androidRecoveryOpen ? '收起扫码恢复' : 'Google 扫码发短信恢复'}
-                  </ActionBtn>
-                  <ActionBtn
-                    variant={remoteDesktopOpen ? 'primary' : 'default'}
-                    onClick={() => setRemoteDesktopOpen((v) => !v)}
-                    title="打开服务器 VNC/noVNC 实时桌面画面，用于人工点选验证码或人机验证"
-                  >
-                    <Monitor className="h-3.5 w-3.5" />
-                    {remoteDesktopOpen ? '隐藏实时桌面' : '实时交互桌面'}
-                  </ActionBtn>
-                </>
-              )}
-              {editableFields.filter((f) => f !== 'prefer_accounts').length > 0 && (
-                <ActionBtn
-                  variant={showSwitchAndPolicy ? 'primary' : 'default'}
-                  onClick={() => setShowSwitchAndPolicy((v) => !v)}
-                  title="调整当前账号池的冷却与轮询调度策略参数"
-                >
-                  {showSwitchAndPolicy ? '收起池策略' : '池调度策略'}
-                </ActionBtn>
+
+                  {(() => {
+                    const usedRows = (detail?.accounts || [])
+                      .filter((r) => r?.usage_7d?.used_in_7d)
+                      .sort((a, b) => {
+                        const au = a.usage_7d || {};
+                        const bu = b.usage_7d || {};
+                        return (
+                          Number(bu.primary_sec_7d ?? bu.mounted_sec_7d ?? bu.active_sec_7d ?? 0) - Number(au.primary_sec_7d ?? au.mounted_sec_7d ?? au.active_sec_7d ?? 0)
+                          || Number(bu.used_pct_7d ?? bu.calls_7d ?? 0) - Number(au.used_pct_7d ?? au.calls_7d ?? 0)
+                        );
+                      })
+                      .slice(0, 15);
+                    if (usedRows.length === 0) return null;
+                    return (
+                      <div className="overflow-x-auto rounded-xl border border-slate-800/90 bg-[#090f1d]">
+                        <div className="flex items-center justify-between border-b border-slate-800/80 px-3.5 py-2 text-[11px]">
+                          <span className="font-semibold text-slate-200">近 7 天活跃账号明细（按使用时长排行，展示前 {usedRows.length} 个）</span>
+                          <button
+                            type="button"
+                            onClick={() => { setQuotaFilter('used7d'); setAccountSort('usage7d_time'); setPoolViewTab('accounts'); }}
+                            className="text-cyan-300 hover:underline"
+                          >
+                            在账号表中查看全部 →
+                          </button>
+                        </div>
+                        <table className="w-full text-left text-[11.5px] tabular-nums">
+                          <thead className="border-b border-slate-800/70 bg-slate-900/50 text-[10.5px] text-slate-400">
+                            <tr>
+                              <th className="px-3 py-1.5">账号</th>
+                              <th className="px-3 py-1.5">邮箱</th>
+                              <th className="px-3 py-1.5">状态</th>
+                              <th className="px-3 py-1.5">7天使用时长</th>
+                              <th className="px-3 py-1.5">7天消耗 / 调用</th>
+                              <th className="px-3 py-1.5">占池比例</th>
+                            </tr>
+                          </thead>
+                          <tbody className="divide-y divide-slate-800/50">
+                            {usedRows.map((r) => {
+                              const u = r.usage_7d || {};
+                              const pSec = Number(u.primary_sec_7d ?? u.mounted_sec_7d ?? u.active_sec_7d ?? 0);
+                              const share = Number(u.time_share_pct_7d ?? u.quota_share_pct_7d ?? 0);
+                              return (
+                                <tr key={r.name} className="hover:bg-slate-800/30">
+                                  <td className="px-3 py-1.5 font-mono font-medium text-slate-100">
+                                    {r.name}
+                                    {isRowActiveOnHost(r, 'client') && <span className="ml-1.5 rounded bg-cyan-500/20 px-1 py-0.2 text-[9.5px] text-cyan-200">本机当前</span>}
+                                  </td>
+                                  <td className="px-3 py-1.5 font-mono text-slate-400">{r.email && r.email !== '-' ? r.email : '-'}</td>
+                                  <td className="px-3 py-1.5">
+                                    <StatusBadge status={r.group || 'valid'} label={({ valid: '有效', limited: '受限', invalid: '无效', disabled: '禁用' }[r.group || 'valid'])} />
+                                  </td>
+                                  <td className="px-3 py-1.5 font-mono text-cyan-300">{fmtUsageDur7d(pSec)}</td>
+                                  <td className="px-3 py-1.5 font-mono text-emerald-300">
+                                    {activePool === 'antigravity'
+                                      ? `周 ${Number(u.used_pct_7d ?? 0).toFixed(1)}% · 切 ${u.switches_7d ?? 0}次`
+                                      : u.calls_7d != null
+                                        ? `${u.calls_7d} 次`
+                                        : (u.used_credits_7d != null ? `${Number(u.used_credits_7d).toFixed(1)} 积分` : '-')}
+                                  </td>
+                                  <td className="px-3 py-1.5 font-mono text-slate-300">{share > 0 ? `${share.toFixed(1)}%` : '-'}</td>
+                                </tr>
+                              );
+                            })}
+                          </tbody>
+                        </table>
+                      </div>
+                    );
+                  })()}
+
+                  {activePool === 'workbuddy' && wbCredits && (
+                    <div className="space-y-2.5 rounded-xl border border-emerald-500/25 bg-emerald-500/5 p-3.5 text-xs">
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <div className="flex flex-wrap items-center gap-2 tabular-nums">
+                          <Coins className="h-4 w-4 text-emerald-300" />
+                          <span className="font-semibold text-emerald-200">
+                            官方有效池总积分: {fmtQuotaNum(wbCredits?.valid_remaining ?? 0)} / {fmtQuotaNum(wbCredits?.valid_total ?? 0)}
+                          </span>
+                          <span className="text-slate-400">
+                            已用 {fmtQuotaNum(wbCredits?.valid_used ?? 0)} · 有效账号 {wbCredits?.valid_accounts_count ?? 0} 个 · 日活奖励包 {wbCredits?.daily_rewards_count ?? 0} 个
+                          </span>
+                        </div>
+                        <ActionBtn size="xs" disabled={creditsBusy !== ''} onClick={() => refreshPoolCredits('workbuddy', '')}>
+                          <RefreshCw className={`h-3 w-3 ${creditsBusy === '__all__' ? 'animate-spin' : ''}`} />
+                          刷新积分
+                        </ActionBtn>
+                      </div>
+                      <WbHistoryStrip
+                        history={wbCredits?.history_7d}
+                        used7d={wbCredits?.used_7d ?? 0}
+                        usedToday={wbCredits?.used_today ?? 0}
+                        reward7d={wbCredits?.reward_7d ?? 0}
+                        fmtNum={fmtQuotaNum}
+                      />
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/15 pt-2 text-[11px]">
+                        <div className="flex flex-wrap items-center gap-3 text-slate-300">
+                          <label className="inline-flex cursor-pointer items-center gap-1.5">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(checkinCfgDraft.enabled)}
+                              onChange={(e) => setCheckinCfgDraft((p) => ({ ...p, enabled: e.target.checked }))}
+                              className="h-3.5 w-3.5 accent-emerald-500"
+                            />
+                            <span>每日自动领分 (CST)</span>
+                          </label>
+                          <input
+                            type="time"
+                            aria-label="每日自动领分时间"
+                            value={timeStr}
+                            onChange={(e) => {
+                              const [hh, mm] = String(e.target.value || '08:30').split(':');
+                              setCheckinCfgDraft((p) => ({
+                                ...p,
+                                hour: Math.max(0, Math.min(23, Number(hh) || 0)),
+                                minute: Math.max(0, Math.min(59, Number(mm) || 0)),
+                              }));
+                            }}
+                            className="rounded border border-slate-700 bg-[#090d16] px-2 py-0.5 font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
+                          />
+                          <label className="inline-flex cursor-pointer items-center gap-1.5 text-slate-400">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(checkinCfgDraft.active_poke)}
+                              onChange={(e) => setCheckinCfgDraft((p) => ({ ...p, active_poke: e.target.checked }))}
+                              className="h-3.5 w-3.5 accent-cyan-500"
+                            />
+                            <span>含独立端口保活 (+30)</span>
+                          </label>
+                          <ActionBtn size="xs" disabled={savingCheckinCfg} onClick={saveWorkbuddyCheckinConfig}>
+                            {savingCheckinCfg ? '保存中...' : '保存定时'}
+                          </ActionBtn>
+                        </div>
+                        {lastRun && (
+                          <button
+                            type="button"
+                            onClick={() => setShowCheckinDetails((v) => !v)}
+                            className="inline-flex items-center gap-1 text-slate-400 hover:text-emerald-200"
+                          >
+                            <span>最近 ({lastRun.date}): 到账 {lastRun.checked_in || 0} · +{fmtQuotaNum(lastRun.rewards_delta || 0)}分</span>
+                            {showCheckinDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
+                          </button>
+                        )}
+                      </div>
+                      {showCheckinDetails && lastRun?.accounts?.length > 0 && (
+                        <div className="space-y-1 rounded border border-slate-800 bg-[#090d16] p-2 text-[11px]">
+                          {lastRun.accounts.map((r) => (
+                            <div key={r.account} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/60 pb-1 last:border-b-0 last:pb-0">
+                              <span className="font-mono text-slate-200">{r.email || r.account}</span>
+                              <span className="font-mono text-slate-300 tabular-nums">
+                                {fmtQuotaNum(r.remaining_before)} → {fmtQuotaNum(r.remaining_after)}
+                                {r.delta > 0 ? <span className="text-emerald-300"> (+{fmtQuotaNum(r.delta)})</span> : ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               )}
             </div>
-          )}
 
+            {poolViewTab === 'accounts' && detail?.extra?.free_plugin && detail.extra.free_plugin.id && (() => {
+              const fp = detail.extra.free_plugin;
+              const urls = fp.urls || {};
+              return (
+                <div className={`flex flex-wrap items-center justify-between gap-2 rounded-xl border px-3 py-2 text-xs ${
+                  fp.web_only ? 'border-amber-500/40 bg-amber-500/[0.06]' : 'border-slate-800 bg-[#0b101c]'
+                }`}>
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <PlatformPluginIcon id={fp.id} size="sm" />
+                    <span className="shrink-0 font-semibold text-slate-100">{fp.name}</span>
+                    <span className="truncate text-[11px] text-slate-400">{fp.short_desc || fp.daily_quota}</span>
+                  </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    {urls.home_url && (
+                      <ActionBtn size="xs" onClick={() => window.open(urls.home_url, '_blank', 'noopener,noreferrer')}>
+                        <ExternalLink className="h-3 w-3 text-cyan-300" /> 官网
+                      </ActionBtn>
+                    )}
+                    {urls.api_key_url && (
+                      <ActionBtn size="xs" onClick={() => window.open(urls.api_key_url, '_blank', 'noopener,noreferrer')}>
+                        <KeyRound className="h-3 w-3 text-amber-300" /> API Key 页
+                      </ActionBtn>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+
+            {poolViewTab === 'accounts' && detail?.extra?.pool_quota_summary && activePool !== 'workbuddy' && activePool !== 'antigravity' && (() => {
+              const pqs = detail.extra.pool_quota_summary;
+              return (
+                <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-500/25 bg-emerald-500/5 px-3.5 py-2 text-xs">
+                  <div className="flex min-w-0 flex-wrap items-center gap-2">
+                    <Coins className="h-3.5 w-3.5 shrink-0 text-emerald-300" />
+                    <span className="shrink-0 font-semibold text-emerald-200">账号池额度:</span>
+                    <span className="text-slate-200 tabular-nums">{pqs.headline}</span>
+                  </div>
+                  {pqs.supports_refresh && (
+                    <ActionBtn size="xs" disabled={creditsBusy !== ''} onClick={() => refreshPoolCredits(activePool, '')}>
+                      <RefreshCw className={`h-3 w-3 ${creditsBusy === '__all__' ? 'animate-spin' : ''}`} />
+                      刷新额度
+                    </ActionBtn>
+                  )}
+                </div>
+              );
+            })()}
+          </div>
+        );
+      })()}
           {androidRecoveryOpen && supportsAndroidRecovery && (
             <div className="space-y-3 rounded-xl border border-amber-500/35 bg-[#0b1120] p-3.5 text-xs">
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 pb-2">
@@ -7210,716 +7624,6 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
         );
       })()}
 
-      {/* WorkBuddy Gateway :8046 Live Pool Panel */}
-      {wbGw && (() => {
-        const models = (wbGw.models || []).filter(
-          (m) => m.owned_by !== 'codex-pool' && !String(m.description || '').startsWith('Alias ->')
-        );
-        const desktopLockedCount = (detail?.accounts || []).filter((x) => x.desktop_exclusive).length;
-        const wbCredits = detail?.extra?.workbuddy_credits;
-        const wbTierSummary = detail?.extra?.workbuddy_tier_summary || {};
-        const lastRun = checkinReport || wbCredits?.checkin_history?.runs?.[0] || null;
-        const timeStr = `${String(checkinCfgDraft.hour ?? 8).padStart(2, '0')}:${String(checkinCfgDraft.minute ?? 30).padStart(2, '0')}`;
-        const resolveWbModelTier = (m) => {
-          const up = String(m.upstream_model || m.id || '').replace(/^workbuddy_/, '');
-          const t = m.access_tier || '';
-          if (t) return { tier: t, up };
-          const desc = String(m.description || '');
-          const cred = String(m.credits || '').toLowerCase();
-          if (up === 'hy4flash-free' || desc.includes('0积分直通')) return { tier: 'free_0cr', up };
-          if (up === 'deepseek-v4.1-flash' || cred === 'x0.00') return { tier: 'free_zero_rate', up };
-          if (up === 'quick-answer' || desc.includes('11102')) return { tier: 'unavailable', up };
-          if (m.requires_pro || desc.includes('Pro Only') || desc.includes('需正式Pro') || desc.includes('需Pro')) return { tier: 'pro_required', up };
-          return { tier: 'credits', up };
-        };
-        const mCounts = { all: models.length, free_0cr: 0, free_zero_rate: 0, credits: 0, pro_required: 0, unavailable: 0 };
-        for (const m of models) {
-          const { tier } = resolveWbModelTier(m);
-          if (mCounts[tier] !== undefined) mCounts[tier] += 1;
-        }
-        const filteredModels = wbModelTierFilter === 'all'
-          ? models
-          : models.filter((m) => resolveWbModelTier(m).tier === wbModelTierFilter);
-        return (
-          <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-100">
-                  WorkBuddy API 共享网关 (:8046) 实时池 · 前缀 workbuddy_*
-                </h3>
-                <p className="text-xs text-slate-400">
-                  默认免费兜底: {wbGw.default_model || '-'} / {wbGw.fallback_model || '-'}
-                  {wbGw.worker_mode ? ` · 沙箱模式: ${wbGw.worker_mode}` : ''}
-                  {desktopLockedCount > 0 ? ` · 🔒 桌面独占锁定 ${desktopLockedCount} 个（已停止共享）` : ''}
-                  {wbGw.tunnel_url ? ` · 公网隧道: ${wbGw.tunnel_url}` : ''}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <ActionBtn
-                  onClick={() => {
-                    const nextOpen = !showModelsCatalog;
-                    setShowModelsCatalog(nextOpen);
-                    if (nextOpen) probePoolModels('workbuddy');
-                  }}
-                  loading={modelsProbeBusy}
-                >
-                  {showModelsCatalog ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  共享模型目录 ({models.length})
-                </ActionBtn>
-                <ActionBtn onClick={() => setShowGwDetails((v) => !v)}>
-                  {showGwDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  {showGwDetails ? '收起明细' : `展开明细 (${wbGw.accounts?.length || 0})`}
-                </ActionBtn>
-                <StatusBadge status={wbGw.online ? 'active' : 'offline'} label={wbGw.online ? `在线 (${wbGw.accounts?.length || 0})` : '离线'} />
-              </div>
-            </div>
-
-            {/* Official WorkBuddy Credits Aggregate & Daily Check-in Panel */}
-            <div className="rounded-lg border border-emerald-500/25 bg-emerald-500/5 p-3 space-y-2.5 text-xs">
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <div className="flex flex-wrap items-center gap-3 tabular-nums">
-                  <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-300">
-                    <Coins className="h-4 w-4" />
-                    官方有效池总积分:
-                    <span className="text-sm text-emerald-200">{fmtQuotaNum(wbCredits?.valid_remaining ?? 0)}</span>
-                    <span className="text-slate-400">/ {fmtQuotaNum(wbCredits?.valid_total ?? 0)}</span>
-                  </span>
-                  <span className="text-slate-400">
-                    已用 {fmtQuotaNum(wbCredits?.valid_used ?? 0)} · 有效账号 {wbCredits?.valid_accounts_count ?? 0} 个 · 日活奖励包 {wbCredits?.daily_rewards_count ?? 0} 个
-                  </span>
-                  {wbCredits?.updated_at && (
-                    <span className="text-[11px] text-slate-500">同步: {fmtTs(wbCredits.updated_at)}</span>
-                  )}
-                  {Array.isArray(wbCredits?.last_errors) && wbCredits.last_errors.length > 0 && (
-                    <span
-                      className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-300"
-                      title={wbCredits.last_errors.map((e) => `${e.account || e.email}: ${e.error}`).join('\n')}
-                    >
-                      异常 {wbCredits.last_errors.length} 个 ({wbCredits.last_errors[0].account || wbCredits.last_errors[0].email})
-                    </span>
-                  )}
-                </div>
-                <div className="flex flex-wrap items-center gap-2">
-                  <ActionBtn
-                    variant="secondary"
-                    disabled={creditsBusy !== ''}
-                    onClick={() => refreshWorkbuddyCredits('')}
-                  >
-                    <RefreshCw className={`h-3.5 w-3.5 ${creditsBusy === '__all__' ? 'animate-spin' : ''}`} />
-                    {creditsBusy === '__all__' ? '刷新中...' : '刷新积分'}
-                  </ActionBtn>
-                  <ActionBtn
-                    variant="primary"
-                    disabled={checkinBusy !== ''}
-                    onClick={() => runWorkbuddyCheckin('')}
-                  >
-                    <CalendarCheck className="h-3.5 w-3.5" />
-                    {checkinBusy === '__all__' ? '领分中...' : '立即领分 / 检测签到'}
-                  </ActionBtn>
-                </div>
-              </div>
-
-              {showGwDetails && (
-                <>
-              <WbHistoryStrip
-                history={wbCredits?.history_7d}
-                used7d={wbCredits?.used_7d ?? 0}
-                usedToday={wbCredits?.used_today ?? 0}
-                reward7d={wbCredits?.reward_7d ?? 0}
-                fmtNum={fmtQuotaNum}
-              />
-
-              <div className="flex flex-wrap items-center justify-between gap-2 border-t border-emerald-500/15 pt-2 text-[11px]">
-                <div className="flex flex-wrap items-center gap-3 text-slate-300">
-                  <label className="inline-flex items-center gap-1.5 cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={Boolean(checkinCfgDraft.enabled)}
-                      onChange={(e) => setCheckinCfgDraft((p) => ({ ...p, enabled: e.target.checked }))}
-                      className="h-3.5 w-3.5 accent-emerald-500"
-                    />
-                    <span>每日自动领分 (CST)</span>
-                  </label>
-                  <input
-                    type="time"
-                    aria-label="每日自动领分时间"
-                    value={timeStr}
-                    onChange={(e) => {
-                      const [hh, mm] = String(e.target.value || '08:30').split(':');
-                      setCheckinCfgDraft((p) => ({
-                        ...p,
-                        hour: Math.max(0, Math.min(23, Number(hh) || 0)),
-                        minute: Math.max(0, Math.min(59, Number(mm) || 0)),
-                      }));
-                    }}
-                    className="rounded border border-slate-700 bg-[#090d16] px-2 py-0.5 font-mono text-slate-200 focus:border-emerald-500 focus:outline-none"
-                  />
-                  <label
-                    className="inline-flex items-center gap-1.5 cursor-pointer text-slate-400"
-                    title="官方签到活动关闭时，自动通过各账号独立 Clash 端口发送极小免费探针触发日常活跃奖励 (+30积分)"
-                  >
-                    <input
-                      type="checkbox"
-                      checked={Boolean(checkinCfgDraft.active_poke)}
-                      onChange={(e) => setCheckinCfgDraft((p) => ({ ...p, active_poke: e.target.checked }))}
-                      className="h-3.5 w-3.5 accent-cyan-500"
-                    />
-                    <span>含独立端口保活奖励 (+30)</span>
-                  </label>
-                  <ActionBtn size="xs" disabled={savingCheckinCfg} onClick={saveWorkbuddyCheckinConfig}>
-                    {savingCheckinCfg ? '保存中...' : '保存定时'}
-                  </ActionBtn>
-                </div>
-
-                {lastRun && (
-                  <button
-                    type="button"
-                    onClick={() => setShowCheckinDetails((v) => !v)}
-                    className="inline-flex items-center gap-1 text-slate-400 hover:text-emerald-200"
-                  >
-                    <span>
-                      最近执行 ({lastRun.trigger === 'auto' ? '自动' : '手动'} {lastRun.date}):
-                      {lastRun.checked_in > 0 ? ` 到账 ${lastRun.checked_in}` : ''}
-                      {lastRun.already_checked_in > 0 ? ` 已签 ${lastRun.already_checked_in}` : ''}
-                      {lastRun.activity_inactive > 0 ? ` 活动未开启 ${lastRun.activity_inactive}` : ''}
-                      {lastRun.poked > 0 ? ` · 保活 ${lastRun.poked}` : ''}
-                      {lastRun.errors > 0 ? ` · 异常 ${lastRun.errors}` : ''}
-                      {lastRun.rewards_delta > 0 ? ` · +${fmtQuotaNum(lastRun.rewards_delta)}分` : ''}
-                    </span>
-                    {showCheckinDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  </button>
-                )}
-              </div>
-
-              {showCheckinDetails && lastRun?.accounts?.length > 0 && (
-                <div className="rounded border border-slate-800 bg-[#090d16] p-2 space-y-1 text-[11px]">
-                  {lastRun.accounts.map((r) => (
-                    <div key={r.account} className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/60 pb-1 last:border-b-0 last:pb-0">
-                      <div className="flex items-center gap-2">
-                        <span className="font-mono text-slate-200">{r.email || r.account}</span>
-                        <span className="font-mono text-[10px] text-cyan-400">:{r.proxy_port}</span>
-                      </div>
-                      <div className="flex items-center gap-2 text-slate-400">
-                        <span>{r.message}</span>
-                        <span className="font-mono text-slate-300 tabular-nums">
-                          {fmtQuotaNum(r.remaining_before)} → {fmtQuotaNum(r.remaining_after)}
-                          {r.delta > 0 ? <span className="text-emerald-300"> (+{fmtQuotaNum(r.delta)})</span> : ''}
-                        </span>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              )}
-                </>
-              )}
-            </div>
-
-            {/* Verified WorkBuddy Model Tier Readiness Bar */}
-            {showGwDetails && models.length > 0 && (
-              <div className="rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-[11px] flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <span className="font-semibold text-slate-300">实测模型可用分级:</span>
-                  {[
-                    { id: 'free_0cr', label: `🟢 Free·0分直通 (${mCounts.free_0cr})`, cls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200 hover:border-emerald-400' },
-                    { id: 'free_zero_rate', label: `🩵 x0.00需余额>0 (${mCounts.free_zero_rate})`, cls: 'border-teal-500/35 bg-teal-500/10 text-teal-200 hover:border-teal-400' },
-                    { id: 'credits', label: `🔵 积分可用 (${mCounts.credits})`, cls: 'border-sky-500/35 bg-sky-500/10 text-sky-200 hover:border-sky-400' },
-                    { id: 'pro_required', label: `🟣 需Pro/付费 (${mCounts.pro_required})`, cls: 'border-purple-500/35 bg-purple-500/10 text-purple-200 hover:border-purple-400' },
-                    { id: 'unavailable', label: `⚠️ 异常 (${mCounts.unavailable})`, cls: 'border-amber-500/35 bg-amber-500/10 text-amber-200 hover:border-amber-400' },
-                  ].map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      onClick={() => {
-                        const wasClosed = !showModelsCatalog;
-                        setWbModelTierFilter((prev) => (showModelsCatalog && prev === b.id ? 'all' : b.id));
-                        setShowModelsCatalog(true);
-                        if (wasClosed) probePoolModels('workbuddy');
-                      }}
-                      className={`rounded border px-1.5 py-0.5 transition ${b.cls} ${showModelsCatalog && wbModelTierFilter === b.id ? 'ring-1 ring-white/40' : ''}`}
-                      title="点击展开并筛选此类模型"
-                    >
-                      {b.label}
-                    </button>
-                  ))}
-                </div>
-                <div className="flex flex-wrap items-center gap-2 text-slate-400 tabular-nums">
-                  <span>
-                    池内有效: Free {wbTierSummary.free_accounts ?? 0} · Trial(体验Pro) {wbTierSummary.trial_accounts ?? 0} · 正式Pro {wbTierSummary.pro_paid_accounts ?? 0}
-                  </span>
-                  {(wbTierSummary.pro_paid_accounts ?? 0) === 0 && (
-                    <span className="text-purple-300">（无正式Pro号，16个Pro模型均报11158）</span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {showModelsCatalog && (
-              <div className="rounded-lg border border-cyan-500/25 bg-[#090d16] p-3 text-xs space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>
-                      WorkBuddy 实时上游目录（经 <code className="font-mono text-cyan-300">:8046</code> 前缀 <code className="font-mono text-emerald-300">workbuddy_*</code> 路由）
-                    </span>
-                    {modelsProbeBusy && (
-                      <span className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-200">
-                        <RefreshCw className="h-3 w-3 animate-spin" /> 正在实时探测上游 &amp; 同步网关...
-                      </span>
-                    )}
-                    {!modelsProbeBusy && sharedModelsInfo?.probed_at > 0 && (
-                      <span className="text-[10px] text-slate-500">最近探测: {fmtTs(sharedModelsInfo.probed_at)}</span>
-                    )}
-                    {Array.isArray(sharedModelsInfo?.added_models) && sharedModelsInfo.added_models.length > 0 && (
-                      <span className="rounded border border-emerald-500/50 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
-                        🆕 新发现 {sharedModelsInfo.added_models.length} 个: {sharedModelsInfo.added_models.join(', ')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <ActionBtn size="xs" onClick={() => probePoolModels('workbuddy')} loading={modelsProbeBusy}>
-                      <RefreshCw className="h-3 w-3" /> 实时探测
-                    </ActionBtn>
-                    {[
-                      { id: 'all', label: `全部 (${mCounts.all})` },
-                      { id: 'free_0cr', label: `🟢 0分免费 (${mCounts.free_0cr})` },
-                      { id: 'free_zero_rate', label: `🩵 0倍率需分 (${mCounts.free_zero_rate})` },
-                      { id: 'credits', label: `🔵 积分 (${mCounts.credits})` },
-                      { id: 'pro_required', label: `🟣 需Pro (${mCounts.pro_required})` },
-                      { id: 'unavailable', label: `⚠️ 异常 (${mCounts.unavailable})` },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setWbModelTierFilter(opt.id)}
-                        className={`rounded border px-2 py-0.5 text-[10px] transition ${
-                          wbModelTierFilter === opt.id
-                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                            : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {sharedModelsInfo?.warning && (
-                  <div className="rounded border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
-                    {sharedModelsInfo.warning}
-                  </div>
-                )}
-                <div className="flex flex-wrap gap-1.5">
-                  {filteredModels.map((m) => {
-                    const { tier, up } = resolveWbModelTier(m);
-                    const cred = String(m.credits || '').trim();
-                    const desc = String(m.description || '');
-                    const isNewModel = Boolean(
-                      (sharedModelsInfo?.added_models || []).includes(m.id)
-                      || (sharedModelsInfo?.added_models || []).includes(up),
-                    );
-                    const chipCls =
-                      tier === 'free_0cr'
-                        ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
-                        : tier === 'free_zero_rate'
-                          ? 'border-teal-500/45 bg-teal-500/15 text-teal-200'
-                          : tier === 'pro_required'
-                            ? 'border-purple-500/40 bg-purple-500/15 text-purple-200'
-                            : tier === 'unavailable'
-                              ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                              : 'border-sky-500/35 bg-sky-500/10 text-sky-200';
-                    const icon =
-                      tier === 'free_0cr' ? '🟢 '
-                        : tier === 'free_zero_rate' ? '🩵 '
-                          : tier === 'pro_required' ? '🟣 '
-                            : tier === 'unavailable' ? '⚠️ ' : '🔵 ';
-                    const tag =
-                      tier === 'free_0cr' ? '0分可用'
-                        : tier === 'free_zero_rate' ? 'x0.00·需>0分'
-                          : tier === 'pro_required' ? (m.codex_alternative ? `${cred || ''}·需Pro / 可用${m.codex_alternative}` : `${cred || ''}·需Pro`)
-                            : tier === 'unavailable' ? '11102异常'
-                              : (cred || '积分');
-                    return (
-                      <span
-                        key={m.id}
-                        title={`${desc}${m.tested_basis ? `\n实测依据: ${m.tested_basis}` : ''}${m.context_window ? ` | ctx=${m.context_window}` : ''}`}
-                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] ${chipCls} ${isNewModel ? 'ring-1 ring-emerald-400' : ''}`}
-                      >
-                        {isNewModel && <span className="text-[10px]">🆕</span>}
-                        <span>{icon}{up}</span>
-                        <span className="text-[10px] opacity-80">({tag})</span>
-                      </span>
-                    );
-                  })}
-                  {filteredModels.length === 0 && (
-                    <span className="text-[11px] text-slate-500">
-                      {modelsProbeBusy ? '正在探测 WorkBuddy 上游模型...' : '当前筛选无匹配模型'}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {showGwDetails && wbGw.accounts?.length > 0 && (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {[...wbGw.accounts]
-                  .sort((x, y) => Number(Boolean(y.available)) - Number(Boolean(x.available)))
-                  .map((ga) => {
-                    const hasWin = ga.ok_7d !== undefined;
-                    const err24 = Number(ga.err_24h || 0);
-                    const winTip = `累计成功 ${ga.success_count ?? 0} / 历史错误 ${ga.error_count ?? 0}${ga.last_error ? ` · ${ga.last_error}` : ''}`;
-                    return (
-                      <div key={ga.uid} className="rounded-lg border border-slate-800 bg-[#090d16] p-2.5 text-xs">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate font-medium text-slate-200">{ga.slug}</span>
-                          <StatusBadge status={ga.available ? 'ok' : ga.last_status} label={ga.available ? '可用' : ga.last_status} />
-                        </div>
-                        <div className="mt-1 flex justify-between gap-2 text-[11px] text-slate-400 tabular-nums" title={winTip}>
-                          <span className="truncate">{ga.email}</span>
-                          <span>
-                            {hasWin ? (
-                              <>
-                                24h {ga.ok_24h ?? 0} · 7d {ga.ok_7d ?? 0}
-                                {err24 > 0 ? <span className="text-amber-300"> · 错 {err24}</span> : ''}
-                              </>
-                            ) : (
-                              <>成功 {ga.success_count}{ga.error_count > 0 ? ` / 历史错 ${ga.error_count}` : ''}</>
-                            )}
-                          </span>
-                        </div>
-                        {(ga.proxy_port > 0 || ga.proxy_node) && (
-                          <div className="mt-1 truncate text-[10px] text-cyan-300/90 font-mono" title={ga.proxy_node || ''}>
-                            端口 :{ga.proxy_port || '-'}{ga.proxy_node ? ` · ${ga.proxy_node}` : ''}
-                          </div>
-                        )}
-                        {ga.cooldown_remaining_sec > 0 && (
-                          <div className="mt-1 text-[11px] text-rose-300">全局冷却 {fmtSec(ga.cooldown_remaining_sec)}</div>
-                        )}
-                        {ga.model_cooldowns_sec && Object.keys(ga.model_cooldowns_sec).length > 0 && (
-                          <div className="mt-1 text-[11px] text-amber-300">
-                            模型冷却: {Object.entries(ga.model_cooldowns_sec).map(([m, s]) => `${m}(${fmtSec(s)})`).join(', ')}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* Codex (ChatGPT) Gateway :8047 Live Pool Panel */}
-      {codexGw && (() => {
-        const models = codexGw.models || [];
-        const accts = codexGw.accounts || [];
-        const vacant = codexGw.vacant_slots || [];
-        const usableCnt = codexGw.usable_count ?? accts.filter((a) => a.usable).length;
-        return (
-          <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-semibold text-slate-100">
-                  Codex API 共享网关 (:8047) 实时池 · 单主控五维隔离 · 死号平替继承
-                </h3>
-                <p className="text-xs text-slate-400">
-                  默认模型: <span className="font-mono text-slate-200">{codexGw.default_model || 'gpt-6-luna'}</span>
-                  {' · '}模式: <span className="font-mono">{codexGw.mode || 'master'}</span>
-                  {' · '}独立代理锁定: <span className="text-emerald-300">{codexGw.require_dedicated_proxy ? '开启 (禁回落7890)' : '关闭'}</span>
-                  {' · '}单号并发锁: {codexGw.max_concurrent_per_account || 1}
-                  {vacant.length > 0 ? ` · 可平替空闲槽位 ${vacant.length} 个 (${vacant.map((v) => `:${v.port}`).join(', ')})` : ''}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <ActionBtn
-                  onClick={() => {
-                    const nextOpen = !showCodexModels;
-                    setShowCodexModels(nextOpen);
-                    if (nextOpen) probePoolModels('chatgpt');
-                  }}
-                  loading={modelsProbeBusy}
-                >
-                  {showCodexModels ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  共享模型目录 ({models.length})
-                </ActionBtn>
-                <ActionBtn variant="primary" onClick={doPoolProbe} loading={probing}>
-                  <Activity className="h-3.5 w-3.5" /> 在线探活 / 平替校准
-                </ActionBtn>
-                <ActionBtn onClick={() => setShowGwDetails((v) => !v)}>
-                  {showGwDetails ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  {showGwDetails ? '收起明细' : `展开明细 (${accts.length})`}
-                </ActionBtn>
-                <StatusBadge
-                  status={codexGw.online ? 'active' : 'offline'}
-                  label={codexGw.online ? `在线 (${usableCnt}/${accts.length})` : '离线'}
-                />
-              </div>
-            </div>
-
-            {showGwDetails && (
-            <div className="rounded-lg border border-cyan-500/25 bg-cyan-500/5 p-3 text-xs flex flex-wrap items-center justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-x-4 gap-y-1 text-slate-300">
-                <span>
-                  OpenAI / Codex URL:{' '}
-                  <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-cyan-300">http://127.0.0.1:{codexGw.port || 8047}/v1</code>
-                </span>
-                <span>
-                  Anthropic (Claude Code):{' '}
-                  <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-cyan-300">http://127.0.0.1:{codexGw.port || 8047}</code>
-                </span>
-                {codexGw.api_key_masked && (
-                  <span>
-                    Key: <code className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-slate-300">{codexGw.api_key_masked}</code>
-                  </span>
-                )}
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                <button
-                  type="button"
-                  onClick={() => {
-                    navigator.clipboard?.writeText('codex -c model_provider="codex_pool" -m gpt-6-luna');
-                    notify('已复制 Codex CLI 临时切换命令', 'success');
-                  }}
-                  className="inline-flex items-center gap-1 rounded border border-slate-700 bg-slate-900/90 px-2 py-1 text-[11px] text-slate-200 hover:border-cyan-500/50"
-                >
-                  <Copy className="h-3 w-3" /> 复制 Codex 启动命令
-                </button>
-                <span className="text-[11px] text-slate-400">统一入口 :8046 中本池模型统一标记为 codex_* (如 codex_gpt-6-luna)；兼容裸名 gpt-6-luna</span>
-              </div>
-            </div>
-            )}
-
-            {showCodexModels && (
-              <div className="rounded-lg border border-slate-800 bg-[#090d16] p-3 space-y-2 text-xs">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-slate-400">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>以下模型由 Codex 网关按账号独立 Clash 节点轮转提供（含工具调用与推理透传）：</span>
-                    {modelsProbeBusy && (
-                      <span className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-200">
-                        <RefreshCw className="h-3 w-3 animate-spin" /> 实时探测 Codex &amp; 同步 :8046...
-                      </span>
-                    )}
-                    {!modelsProbeBusy && sharedModelsInfo?.probed_at > 0 && (
-                      <span className="text-[10px] text-slate-500">最近探测: {fmtTs(sharedModelsInfo.probed_at)}</span>
-                    )}
-                    {Array.isArray(sharedModelsInfo?.added_models) && sharedModelsInfo.added_models.length > 0 && (
-                      <span className="rounded border border-emerald-500/50 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
-                        🆕 新增 {sharedModelsInfo.added_models.join(', ')}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    {Array.isArray(sharedModelsInfo?.gateway_targets) && sharedModelsInfo.gateway_targets.map((gt) => (
-                      <span key={gt} className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-200">
-                        已同步 {gt}
-                      </span>
-                    ))}
-                    <ActionBtn size="xs" onClick={() => probePoolModels('chatgpt')} loading={modelsProbeBusy}>
-                      <RefreshCw className="h-3 w-3" /> 实时探测
-                    </ActionBtn>
-                  </div>
-                </div>
-                {sharedModelsInfo?.warning && (
-                  <div className="rounded border border-amber-500/35 bg-amber-500/10 px-2.5 py-1 text-[11px] text-amber-200">
-                    {sharedModelsInfo.warning}
-                  </div>
-                )}
-                <div className="flex flex-wrap gap-1.5">
-                  {models.map((m) => {
-                    const isNew = (sharedModelsInfo?.added_models || []).includes(m.id);
-                    return (
-                      <span
-                        key={m.id}
-                        title={`${m.description || m.id}${m.context_window ? ` | ctx=${m.context_window}` : ''}`}
-                        className={`rounded border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 font-mono text-[11px] text-cyan-200 ${isNew ? 'ring-1 ring-emerald-400' : ''}`}
-                      >
-                        {isNew ? '🆕 ' : ''}{m.id}
-                      </span>
-                    );
-                  })}
-                  {models.length === 0 && (
-                    <span className="text-[11px] text-slate-500">
-                      {modelsProbeBusy ? '正在探测 Codex 上游模型...' : '暂无可用模型'}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-
-            {showGwDetails && accts.length > 0 && (
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-                {[...accts]
-                  .sort((x, y) => Number(Boolean(y.usable)) - Number(Boolean(x.usable)) || naturalCompare(x.account, y.account))
-                  .map((ca) => (
-                    <div key={ca.account} className="rounded-lg border border-slate-800 bg-[#090d16] p-2.5 text-xs">
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-medium text-slate-200">{ca.account}</span>
-                        <StatusBadge
-                          status={ca.usable ? 'ok' : ca.reason}
-                          label={ca.usable ? '可用' : (ca.reason || '不可用')}
-                        />
-                      </div>
-                      <div className="mt-1 flex justify-between gap-2 text-[11px] text-slate-400 tabular-nums">
-                        <span className="truncate">{ca.email || '-'}</span>
-                        <span>成功 {ca.turns ?? 0}{ca.inflight > 0 ? ` · 并发 ${ca.inflight}` : ''}</span>
-                      </div>
-                      {(ca.proxy_port > 0 || ca.proxy_node) && (
-                        <div className="mt-1 truncate text-[10px] text-cyan-300/90 font-mono" title={ca.proxy_node || ''}>
-                          端口 :{ca.proxy_port || '-'}{ca.proxy_node ? ` · ${ca.proxy_node}` : ''}
-                        </div>
-                      )}
-                      {ca.last_error && (
-                        <div className="mt-1 truncate text-[11px] text-rose-300" title={ca.last_error}>
-                          {ca.last_error}
-                        </div>
-                      )}
-                    </div>
-                  ))}
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
-      {/* Unified Shared Models Real-time Catalog Banner (all other 7 pools) */}
-      {activePool !== 'workbuddy' && activePool !== 'chatgpt' && (() => {
-        const sm = sharedModelsInfo || {};
-        const smModels = Array.isArray(sm.models) ? sm.models : [];
-        const freeModelsCnt = smModels.filter((m) => m.free && !['disabled', 'unavailable'].includes(m.access_tier)).length;
-        const addedSet = new Set(Array.isArray(sm.added_models) ? sm.added_models : []);
-        const filteredSm = sharedModelFilter === 'free'
-          ? smModels.filter((m) => m.free && !['disabled', 'unavailable'].includes(m.access_tier))
-          : sharedModelFilter === 'new'
-            ? smModels.filter((m) => m.is_new || addedSet.has(m.id))
-            : smModels;
-        return (
-          <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-4 space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="space-y-0.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Sparkles className="h-4 w-4 text-cyan-400" />
-                  <h3 className="text-sm font-semibold text-slate-100">
-                    {detail?.label || activePool} · 共享模型目录（单击实时探测上游 &amp; 同步网关）
-                  </h3>
-                  {sm.probed_at > 0 && (
-                    <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-400 tabular-nums">
-                      最近探测: {fmtTs(sm.probed_at)}
-                    </span>
-                  )}
-                  {addedSet.size > 0 && (
-                    <span className="rounded border border-emerald-500/45 bg-emerald-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200">
-                      🆕 新增 {addedSet.size}
-                    </span>
-                  )}
-                </div>
-                <p className="text-xs text-slate-400 tabular-nums">
-                  当前收录 <span className="text-slate-200 font-medium">{smModels.length}</span> 个模型
-                  {' · '}免费/直通可用 <span className="text-emerald-300 font-medium">{freeModelsCnt}</span> 个
-                  {sm.account_used ? ` · 探测通道: ${sm.account_used}` : ''}
-                  {Array.isArray(sm.sync_notes) && sm.sync_notes.length > 0 ? ` · ${sm.sync_notes[0]}` : ''}
-                </p>
-              </div>
-              <div className="flex flex-wrap items-center gap-2">
-                {Array.isArray(sm.gateway_targets) && sm.gateway_targets.slice(0, 2).map((gt) => (
-                  <span key={gt} className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] text-emerald-200">
-                    已同步 {gt}
-                  </span>
-                ))}
-                <ActionBtn
-                  onClick={() => {
-                    const nextOpen = !showSharedModelsDrawer;
-                    setShowSharedModelsDrawer(nextOpen);
-                    if (nextOpen) probePoolModels(activePool);
-                  }}
-                  loading={modelsProbeBusy}
-                >
-                  {showSharedModelsDrawer ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
-                  共享模型目录 ({smModels.length})
-                </ActionBtn>
-              </div>
-            </div>
-
-            {showSharedModelsDrawer && (
-              <div className="rounded-lg border border-cyan-500/25 bg-[#090d16] p-3 text-xs space-y-2.5">
-                <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span>来源: <code className="font-mono text-cyan-300">{sm.source || '-'}</code></span>
-                    {modelsProbeBusy && (
-                      <span className="inline-flex items-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-200">
-                        <RefreshCw className="h-3 w-3 animate-spin" /> 正在实时探测上游模型...
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex flex-wrap items-center gap-1">
-                    <ActionBtn size="xs" onClick={() => probePoolModels(activePool)} loading={modelsProbeBusy}>
-                      <RefreshCw className="h-3 w-3" /> 实时探测
-                    </ActionBtn>
-                    {[
-                      { id: 'all', label: `全部 (${smModels.length})` },
-                      { id: 'free', label: `🟢 免费可用 (${freeModelsCnt})` },
-                      { id: 'new', label: `🆕 新发现 (${addedSet.size})` },
-                    ].map((opt) => (
-                      <button
-                        key={opt.id}
-                        type="button"
-                        onClick={() => setSharedModelFilter(opt.id)}
-                        className={`rounded border px-2 py-0.5 text-[10px] transition ${
-                          sharedModelFilter === opt.id
-                            ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
-                            : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
-                        }`}
-                      >
-                        {opt.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-                {(sm.error || sm.warning) && (
-                  <div className={`rounded border px-2.5 py-1.5 text-[11px] ${sm.error && smModels.length === 0 ? 'border-rose-500/40 bg-rose-500/10 text-rose-200' : 'border-amber-500/35 bg-amber-500/10 text-amber-200'}`}>
-                    {sm.error && smModels.length === 0 ? sm.error : sm.warning}
-                  </div>
-                )}
-                <div className="flex flex-wrap gap-1.5">
-                  {filteredSm.map((m) => {
-                    const isNew = Boolean(m.is_new || addedSet.has(m.id));
-                    const sup = String(m.support_status || '');
-                    const isBad = sup === 'unsupported' || sup === 'disabled' || m.access_tier === 'disabled' || m.access_tier === 'unavailable';
-                    const isCongested = sup === 'congested';
-                    const isPending = sup === 'pending_login';
-                    const cls = isBad
-                      ? 'border-rose-500/35 bg-rose-500/10 text-rose-200/80'
-                      : isCongested
-                        ? 'border-amber-500/40 bg-amber-500/15 text-amber-200'
-                        : isPending
-                          ? 'border-slate-700 bg-slate-900/70 text-slate-300'
-                          : m.free
-                            ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
-                            : m.requires_pro
-                              ? 'border-purple-500/40 bg-purple-500/15 text-purple-200'
-                              : 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200';
-                    const icon = isBad ? '❌ ' : isCongested ? '🟡 ' : isPending ? '⚪ ' : (m.free ? '🟢 ' : (m.requires_pro ? '🟣 ' : '🔵 '));
-                    const quotaTag = m.credits || m.quota_label || m.access_label || '';
-                    return (
-                      <span
-                        key={m.id}
-                        title={[m.name !== m.id ? m.name : '', m.support_label, m.quota_label || m.description, m.reset_label ? `重置: ${m.reset_label}` : '', m.extra ? `余量/备注: ${m.extra}` : ''].filter(Boolean).join('\n')}
-                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] ${cls} ${isNew ? 'ring-1 ring-emerald-400' : ''}`}
-                      >
-                        {isNew && <span className="text-[10px]">🆕</span>}
-                        <span>{icon}{m.id}</span>
-                        {quotaTag && <span className="text-[10px] opacity-85">({quotaTag})</span>}
-                      </span>
-                    );
-                  })}
-                  {filteredSm.length === 0 && (
-                    <span className="text-[11px] text-slate-500">
-                      {modelsProbeBusy ? '正在探测上游模型目录...' : '当前筛选无匹配模型'}
-                    </span>
-                  )}
-                </div>
-              </div>
-            )}
-          </div>
-        );
-      })()}
-
       {/* Web MCP Bindings */}
       {bridgeProvider && (() => {
         const groupedBindings = groupBindingEntries(bindings, bindSort);
@@ -8306,14 +8010,24 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                       </>
                     )}
                     {j.status === 'running' && item.cancelUrl && (
-                      <ActionBtn size="xs" variant="danger" onClick={() => cancelPoolToolJob(item)} title="终止整个批量导入任务">
+                      <ActionBtn
+                        size="xs"
+                        variant="danger"
+                        loading={cancellingPoolToolJobId === j.job_id}
+                        onClick={() => cancelPoolToolJob(item)}
+                        title="终止整个批量导入任务并释放虚拟桌面"
+                      >
                         取消
                       </ActionBtn>
                     )}
                     <button
                       type="button"
-                      onClick={() => {
-                        if (j.status === 'running' && item.cancelUrl) cancelPoolToolJob(item);
+                      disabled={cancellingPoolToolJobId === j.job_id}
+                      onClick={async () => {
+                        if (j.status === 'running' && item.cancelUrl) {
+                          const ok = await cancelPoolToolJob(item);
+                          if (!ok) return;
+                        }
                         setPoolToolJobs((prev) => prev.filter((x) => x.job?.job_id !== j.job_id));
                       }}
                       className="rounded p-1 text-slate-400 hover:bg-slate-800 hover:text-slate-100"
@@ -8404,7 +8118,13 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                             <Ban className="h-3 w-3" /> 标记服务商禁止·继续下个
                           </ActionBtn>
                         )}
-                        <ActionBtn size="xs" variant="danger" onClick={() => cancelPoolToolJob(item)} title="用户手动关闭交互窗口并终止整批任务">
+                        <ActionBtn
+                          size="xs"
+                          variant="danger"
+                          loading={cancellingPoolToolJobId === j.job_id}
+                          onClick={() => cancelPoolToolJob(item)}
+                          title="用户手动关闭交互窗口并终止整批任务"
+                        >
                           关闭窗口
                         </ActionBtn>
                       </div>
@@ -8952,6 +8672,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
       )}
 
       {/* Search & Accounts Table */}
+      {poolViewTab === 'accounts' && (
       <div className="rounded-xl border border-slate-800 bg-[#0e1422]">
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800 px-4 py-3">
           {supportsRelogin && (
@@ -9016,25 +8737,6 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
               onChange={(e) => setSearch(e.target.value)}
               className="w-64 rounded-lg border border-slate-700 bg-[#090d16] py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
             />
-          </div>
-          <div className="flex flex-wrap gap-1.5">
-            {[
-              ['all', `全部 (${detail?.summary?.total ?? 0})`],
-              ['valid', `有效 (${summaryValid})`],
-              ['limited', `受限/冷却 (${summaryLimited})`],
-              ['invalid', `无效需重登 (${summaryInvalid})`],
-              ['disabled', `已禁用 (${summaryDisabled})`],
-            ].map(([id, lbl]) => (
-              <button
-                key={id}
-                onClick={() => setStatusFilter(id)}
-                className={`rounded-md border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
-                  statusFilter === id ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200' : 'border-slate-800 text-slate-400 hover:text-slate-200'
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
@@ -9360,13 +9062,13 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                 <tr key={a.name} className={`hover:bg-slate-800/30 ${selectedAccounts.has(a.name) ? 'bg-cyan-500/5' : ''}`}>
                   <td className="px-3 py-2.5 align-top">
                     {a.mode === 'system' ? (
-                      <span className="inline-block h-4 w-4" title="系统账号不可删除" />
+                      <span className="mt-0.5 inline-block h-4 w-4" title="系统账号不可删除" />
                     ) : (
                       <button
                         type="button"
                         onClick={(e) => toggleAccountSelected(a.name, rowIdx, e.shiftKey)}
                         title={selectedAccounts.has(a.name) ? '取消选择（支持 Shift 连选）' : '选择账号（支持 Shift 连选）'}
-                        className={`inline-flex h-4 w-4 items-center justify-center rounded border ${
+                        className={`mt-0.5 inline-flex h-4 w-4 items-center justify-center rounded border ${
                           selectedAccounts.has(a.name)
                             ? 'border-cyan-500 bg-cyan-500/20 text-cyan-200'
                             : 'border-slate-500 bg-slate-800 text-transparent hover:border-cyan-400'
@@ -9376,7 +9078,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                       </button>
                     )}
                   </td>
-                  <td className="px-4 py-2.5">
+                  <td className="px-4 py-2.5 align-top">
                     <div className="flex flex-wrap items-center gap-1.5 font-medium text-slate-100">
                       {a.name}
                       <StatusBadge
@@ -9393,7 +9095,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                           💻 本机当前
                         </span>
                       )}
-                      {localBridges?.dsh?.thinkbook_reachable && isRowActiveOnHost(a, 'thinkbook_dsh') && (
+                      {localBridges?.dsh?.thinkbook_reachable && isRowActiveOnHost(a, 'thinkbook_dsh') && !(isRowActiveOnHost(a, 'client') && clientAppsSnap?.hostname && localBridges?.dsh?.hostname && clientAppsSnap.hostname === localBridges.dsh.hostname) && (
                         <span className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.2 text-[10px] font-medium text-indigo-200">
                           🛰️ ThinkBook当前
                         </span>
@@ -9585,7 +9287,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                       </div>
                     )}
                   </td>
-                  <td className="px-4 py-2.5">
+                  <td className="px-4 py-2.5 align-top">
                     <StatusBadge
                       status={a.status}
                       label={a.desktop_exclusive ? '桌面独占 · 停共享' : undefined}
@@ -9628,7 +9330,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                       </div>
                     )}
                   </td>
-                  <td className="px-4 py-2.5 text-[11px] text-slate-300">
+                  <td className="px-4 py-2.5 align-top text-[11px] text-slate-300">
                     <div className="flex flex-wrap items-center gap-1">
                       {a.plan ? (
                         <span className={`inline-block rounded px-1.5 py-0.5 text-[10px] font-medium ${
@@ -9732,7 +9434,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                     {a.has_key_masked && <div className="font-mono text-slate-500">{a.has_key_masked}</div>}
                     {a.available_models_count > 0 && <div className="text-slate-500">{a.available_models_count} 个模型</div>}
                   </td>
-                  <td className="px-4 py-2.5 text-[11px] tabular-nums">
+                  <td className="px-4 py-2.5 align-top text-[11px] tabular-nums">
                     {(() => {
                       const q = a.quota || {};
                       const cr = a.credits;
@@ -10346,7 +10048,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                       <span className="text-slate-600">-</span>
                     )}
                   </td>
-                  <td className="max-w-[165px] px-3 py-2.5 text-[11px] text-slate-400">
+                  <td className="max-w-[165px] px-3 py-2.5 align-top text-[11px] text-slate-400">
                     {(() => {
                       const fullText = a.full_detail || a.detail || a.note || '-';
                       const isLong = fullText.length > 70;
@@ -10877,6 +10579,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
           </details>
         )}
       </div>
+      )}
       {/* Credentials & Live TOTP 2FA Drawer */}
       <DrawerModal
         open={credDrawer.open && isActive}
@@ -11570,14 +11273,35 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                   <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-[#090d16] px-3 py-2 text-[11px]">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-slate-400">本机:</span>
-                      <span className="font-mono font-semibold text-cyan-200">{asStatus?.active_account || asStatus?.active_email || '-'}</span>
+                      {(() => {
+                        const liveCliRow = (detail?.accounts || []).find((r) => isRowActiveOnHost(r, 'client'));
+                        const liveCliEmail = clientAppsSnap?.apps?.antigravity?.ide_email
+                          || clientAppsSnap?.apps?.antigravity?.cli_email
+                          || clientAppsSnap?.apps?.antigravity?.email
+                          || '';
+                        const disp = liveCliRow
+                          ? `${liveCliRow.name}${liveCliRow.email && liveCliRow.email !== '-' ? ` (${liveCliRow.email})` : ''}`
+                          : (liveCliEmail || asStatus?.active_account || asStatus?.active_email || '-');
+                        return <span className="font-mono font-semibold text-cyan-200">{disp}</span>;
+                      })()}
                       <span className={`rounded px-2 py-0.5 text-[10px] font-medium ${guardBadgeCls}`}>{guardBadgeTxt}</span>
-                      {liveQ?.reachable && (
-                        <span className="tabular-nums text-slate-300">
-                          {liveQ?.gemini?.present ? `G:${liveQ.gemini.pct}%` : ''}
-                          {liveQ?.claude?.present ? ` C:${liveQ.claude.pct}%` : ''}
-                        </span>
-                      )}
+                      {(() => {
+                        const liveCliEmail = String(
+                          clientAppsSnap?.apps?.antigravity?.ide_email
+                          || clientAppsSnap?.apps?.antigravity?.cli_email
+                          || clientAppsSnap?.apps?.antigravity?.email
+                          || ''
+                        ).trim().toLowerCase();
+                        const lqEmail = String(liveQ?.email || '').trim().toLowerCase();
+                        const lqFreshMatch = Boolean(liveQ?.reachable && (!lqEmail || !liveCliEmail || lqEmail === liveCliEmail));
+                        if (!lqFreshMatch) return null;
+                        return (
+                          <span className="tabular-nums text-slate-300">
+                            {liveQ?.gemini?.present ? `G:${liveQ.gemini.pct}%` : ''}
+                            {liveQ?.claude?.present ? ` C:${liveQ.claude.pct}%` : ''}
+                          </span>
+                        );
+                      })()}
                       {asStatus?.last_check_at && <span className="text-slate-500">{fmtTs(asStatus.last_check_at)}</span>}
                     </div>
                     <span className="text-slate-400">触发: 剩余 &lt; 阈值 或 0% / 429</span>
@@ -11713,58 +11437,62 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                   </div>
 
                   <div className="rounded-lg border border-slate-800 bg-[#090d16] p-3 space-y-2.5">
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
-                      <label className="inline-flex items-center gap-1.5 text-cyan-200">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(rpol.require_paid_pro_4lines ?? true)}
-                          onChange={(e) => patchRpol({ require_paid_pro_4lines: e.target.checked })}
-                          className="accent-cyan-500"
-                        />
-                        仅 Pro 四线
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-slate-300">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(rpol.include_ultra ?? false)}
-                          onChange={(e) => patchRpol({ include_ultra: e.target.checked })}
-                          className="accent-indigo-500"
-                        />
-                        含 Ultra 四线
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-amber-200">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(rpol.block_weekly_trap ?? true)}
-                          onChange={(e) => patchRpol({ block_weekly_trap: e.target.checked })}
-                          className="accent-amber-500"
-                        />
-                        禁周限 0%
-                      </label>
-                      <label className="inline-flex items-center gap-1.5 text-emerald-200">
-                        <input
-                          type="checkbox"
-                          checked={Boolean(rpol.weekly_reset_first ?? false)}
-                          onChange={(e) => patchRpol({ weekly_reset_first: e.target.checked })}
-                          className="accent-emerald-500"
-                        />
-                        周重置优先
-                      </label>
-                    </div>
-
                     {(() => {
+                      const allRows = Array.isArray(detail?.accounts) ? detail.accounts : [];
+                      const tierCounts = { pro_unpaid: 0, pro_paid: 0, ultra: 0 };
+                      const tierValidCounts = { pro_unpaid: 0, pro_paid: 0, ultra: 0 };
+                      allRows.forEach((r) => {
+                        const tt = r?.account_tier_type || '';
+                        if (tt in tierCounts) {
+                          tierCounts[tt] += 1;
+                          if (r?.group === 'valid') tierValidCounts[tt] += 1;
+                        }
+                      });
+                      const curTiers = Array.isArray(rpol.allowed_tiers)
+                        ? rpol.allowed_tiers
+                        : [
+                            ...((rpol.require_paid_pro_4lines ?? true) ? [] : ['pro_unpaid']),
+                            'pro_paid',
+                            ...((rpol.include_ultra ?? false) ? ['ultra'] : []),
+                          ];
+                      const TIER_DEFS = [
+                        { id: 'pro_unpaid', label: 'Pro (unpaid)', tip: 'Google AI Pro Trial / Plus（仅 Gemini 配额，无 Claude 四线）', activeCls: 'border-amber-500/65 bg-amber-500/20 text-amber-100 font-medium' },
+                        { id: 'pro_paid', label: 'Pro paid', tip: '付费 Google AI Pro（完整 23 模型 + Gemini/Claude 四线配额）', activeCls: 'border-emerald-500/65 bg-emerald-500/20 text-emerald-100 font-medium' },
+                        { id: 'ultra', label: 'Ultra', tip: 'Google AI Ultra（完整 23 模型 + 更高四线配额）', activeCls: 'border-indigo-500/65 bg-indigo-500/20 text-indigo-100 font-medium' },
+                      ];
+                      const applyTierChanges = (nextTiers) => {
+                        if (nextTiers.length === 0) {
+                          notify('请至少保留 1 种允许的账号类型', 'warning');
+                          return;
+                        }
+                        const base = agyAutoDraft || autoCfg;
+                        const nextRpol = {
+                          ...(base.router_policy || {}),
+                          allowed_tiers: nextTiers,
+                          include_ultra: nextTiers.includes('ultra'),
+                          require_paid_pro_4lines: !nextTiers.includes('pro_unpaid'),
+                        };
+                        const nextDraft = { ...base, router_policy: nextRpol };
+                        setAgyAutoDraft(nextDraft);
+                        previewAgyRouterPolicy(nextRpol);
+                        const lbls = nextTiers.map((id) => TIER_DEFS.find((d) => d.id === id)?.label || id).join(' / ');
+                        saveAgyAutomationDraft(nextDraft, `✅ 允许类型: ${lbls}`);
+                      };
+
                       const customGroups = Array.isArray(detail?.extra?.custom_groups) ? detail.extra.custom_groups : [];
                       const curAllowed = Array.isArray(rpol.allowed_groups) ? rpol.allowed_groups : [];
-                      const curBlocked = Array.isArray(rpol.blocked_groups) ? rpol.blocked_groups : ['dead账号', '需要修复'];
-                      const ungroupedCount = (detail?.accounts || []).filter((x) => !x.custom_group).length;
+                      const ungroupedCount = allRows.filter((x) => !x.custom_group).length;
                       const groupNamesAll = Array.from(new Set([
                         ...customGroups.map((g) => g.name),
                         ...curAllowed.filter((g) => g !== '__ungrouped__'),
-                        ...curBlocked,
                       ])).filter(Boolean);
 
-                      const applyGroupChanges = (nextAllowed, nextBlocked, toastTxt) => {
+                      const applyGroupChanges = (nextAllowed, toastTxt) => {
                         const base = agyAutoDraft || autoCfg;
+                        const defaultBlocked = ['dead账号', '需要修复'];
+                        const nextBlocked = nextAllowed.length === 0
+                          ? defaultBlocked
+                          : defaultBlocked.filter((g) => !nextAllowed.includes(g));
                         const nextRpol = {
                           ...(base.router_policy || {}),
                           allowed_groups: nextAllowed,
@@ -11777,13 +11505,60 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                       };
 
                       return (
-                        <div className="space-y-2 border-t border-slate-800/80 pt-2">
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-cyan-200 font-medium mr-1">允许分组:</span>
+                        <>
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="text-cyan-200 font-medium mr-1">允许类型:</span>
+                              {TIER_DEFS.map((td) => {
+                                const on = curTiers.includes(td.id);
+                                return (
+                                  <button
+                                    key={`tier:${td.id}`}
+                                    type="button"
+                                    disabled={agyBusyKey === 'save_auto'}
+                                    title={`${td.tip} · 有效 ${tierValidCounts[td.id]} / 共 ${tierCounts[td.id]}`}
+                                    onClick={() => {
+                                      const next = on ? curTiers.filter((x) => x !== td.id) : [...curTiers, td.id];
+                                      applyTierChanges(next);
+                                    }}
+                                    className={`rounded border px-2 py-0.5 text-[11px] transition ${
+                                      on ? td.activeCls : 'border-slate-700 bg-[#0e1422] text-slate-400 hover:border-slate-500 hover:text-slate-200'
+                                    }`}
+                                  >
+                                    {on ? `✓ ${td.label}` : td.label} ({tierCounts[td.id]})
+                                  </button>
+                                );
+                              })}
+                            </div>
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                              <label className="inline-flex items-center gap-1.5 text-amber-200">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(rpol.block_weekly_trap ?? true)}
+                                  onChange={(e) => patchRpol({ block_weekly_trap: e.target.checked })}
+                                  className="accent-amber-500"
+                                />
+                                禁周限 0%
+                              </label>
+                              <label className="inline-flex items-center gap-1.5 text-emerald-200">
+                                <input
+                                  type="checkbox"
+                                  checked={Boolean(rpol.weekly_reset_first ?? false)}
+                                  onChange={(e) => patchRpol({ weekly_reset_first: e.target.checked })}
+                                  className="accent-emerald-500"
+                                />
+                                周重置优先
+                              </label>
+                            </div>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1.5 border-t border-slate-800/80 pt-2">
+                            <span className="text-cyan-200 font-medium mr-1" title="仅从已勾选的分组选号；未勾选的分组自动跳过">允许分组:</span>
                             <button
                               type="button"
                               disabled={agyBusyKey === 'save_auto'}
-                              onClick={() => applyGroupChanges([], curBlocked, '✅ 已恢复全部非屏蔽分组')}
+                              onClick={() => applyGroupChanges([], '✅ 已恢复全部非屏蔽分组')}
+                              title="自动包含所有正常分组，并跳过 dead账号 / 需要修复"
                               className={`rounded border px-2 py-0.5 text-[11px] transition ${
                                 curAllowed.length === 0
                                   ? 'border-cyan-500/60 bg-cyan-500/20 text-cyan-100 font-medium'
@@ -11801,17 +11576,15 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                                   key={`allow:${gName}`}
                                   type="button"
                                   disabled={agyBusyKey === 'save_auto'}
+                                  title={isAllowed ? `点击取消允许「${gName}」` : (isDeadLike ? `默认跳过「${gName}」，点击可强制加入` : `点击允许「${gName}」`)}
                                   onClick={() => {
                                     const nextAllowed = isAllowed
                                       ? curAllowed.filter((x) => x !== gName)
                                       : [...curAllowed, gName];
-                                    const nextBlocked = isAllowed
-                                      ? curBlocked
-                                      : curBlocked.filter((b) => String(b).trim().toLowerCase() !== String(gName).trim().toLowerCase());
                                     const lbl = nextAllowed.length > 0
-                                      ? `✅ 仅选分组：${nextAllowed.map((g) => (g === '__ungrouped__' ? '未分组' : g)).join('、')}`
+                                      ? `✅ 允许分组：${nextAllowed.map((g) => (g === '__ungrouped__' ? '未分组' : g)).join('、')}`
                                       : '✅ 已恢复全部非屏蔽分组';
-                                    applyGroupChanges(nextAllowed, nextBlocked, lbl);
+                                    applyGroupChanges(nextAllowed, lbl);
                                   }}
                                   className={`rounded border px-2 py-0.5 text-[11px] transition ${
                                     isAllowed
@@ -11833,7 +11606,7 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                                 const nextAllowed = isAllowed
                                   ? curAllowed.filter((x) => x !== '__ungrouped__')
                                   : [...curAllowed, '__ungrouped__'];
-                                applyGroupChanges(nextAllowed, curBlocked, nextAllowed.length > 0 ? '✅ 已更新允许分组' : '✅ 已恢复全部非屏蔽分组');
+                                applyGroupChanges(nextAllowed, nextAllowed.length > 0 ? '✅ 已更新允许分组' : '✅ 已恢复全部非屏蔽分组');
                               }}
                               className={`rounded border px-2 py-0.5 text-[11px] transition ${
                                 curAllowed.includes('__ungrouped__')
@@ -11843,42 +11616,9 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                             >
                               {curAllowed.includes('__ungrouped__') ? '✓ 未分组' : '未分组'} ({ungroupedCount})
                             </button>
+                            <span className="ml-auto text-[10px] text-slate-500">未勾选分组自动跳过</span>
                           </div>
-
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            <span className="text-rose-200 font-medium mr-1">排除分组:</span>
-                            {groupNamesAll.map((gName) => {
-                              const isBlocked = curBlocked.some((b) => String(b).trim().toLowerCase() === String(gName).trim().toLowerCase());
-                              return (
-                                <button
-                                  key={`block:${gName}`}
-                                  type="button"
-                                  disabled={agyBusyKey === 'save_auto'}
-                                  onClick={() => {
-                                    const nextBlocked = isBlocked
-                                      ? curBlocked.filter((b) => String(b).trim().toLowerCase() !== String(gName).trim().toLowerCase())
-                                      : [...curBlocked, gName];
-                                    const nextAllowed = isBlocked
-                                      ? curAllowed
-                                      : curAllowed.filter((x) => x !== gName);
-                                    applyGroupChanges(
-                                      nextAllowed,
-                                      nextBlocked,
-                                      isBlocked ? `✅ 已移出排除: ${gName}` : `✅ 已排除: ${gName}`,
-                                    );
-                                  }}
-                                  className={`rounded border px-2 py-0.5 text-[11px] transition ${
-                                    isBlocked
-                                      ? 'border-rose-500/60 bg-rose-500/20 text-rose-200'
-                                      : 'border-slate-700 bg-[#0e1422] text-slate-400 hover:text-slate-200'
-                                  }`}
-                                >
-                                  {isBlocked ? `✕ ${gName}` : gName}
-                                </button>
-                              );
-                            })}
-                          </div>
-                        </div>
+                        </>
                       );
                     })()}
 
@@ -11951,21 +11691,20 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                             </div>
                           )}
                         </div>
-                        {(rpol.blocked_groups || []).includes('自己的账号') && (
+                        {(rpol.allowed_groups || []).length > 0 && (
                           <ActionBtn
                             size="xs"
                             variant="warning"
                             onClick={() => {
                               const base = agyAutoDraft || autoCfg;
-                              const nextBlocked = (base.router_policy?.blocked_groups || []).filter((x) => x !== '自己的账号');
-                              const nextRpol = { ...(base.router_policy || {}), blocked_groups: nextBlocked };
+                              const nextRpol = { ...(base.router_policy || {}), allowed_groups: [], blocked_groups: ['dead账号', '需要修复'] };
                               const nextDraft = { ...base, router_policy: nextRpol };
                               setAgyAutoDraft(nextDraft);
                               previewAgyRouterPolicy(nextRpol);
-                              saveAgyAutomationDraft(nextDraft, '✅ 已解除「自己的账号」排除');
+                              saveAgyAutomationDraft(nextDraft, '✅ 已恢复全部非屏蔽分组');
                             }}
                           >
-                            放行「自己的账号」
+                            恢复全部非屏蔽
                           </ActionBtn>
                         )}
                       </div>
@@ -11975,7 +11714,17 @@ function SinglePoolPane({ activePool, isActive, onSelectPool, onOpenRemoteDeskto
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-mono font-semibold text-cyan-300">#{idx + 1} {c.account}</span>
                             <span className="text-slate-300">{c.email}</span>
-                            {c.tier && <span className="rounded bg-indigo-500/20 px-1.5 py-0.2 text-[10px] text-indigo-200">{c.tier}</span>}
+                            {(c.account_tier_label || c.tier) && (
+                              <span className={`rounded px-1.5 py-0.2 text-[10px] ${
+                                c.account_tier_type === 'ultra'
+                                  ? 'bg-indigo-500/25 text-indigo-100'
+                                  : c.account_tier_type === 'pro_unpaid'
+                                    ? 'bg-amber-500/20 text-amber-200'
+                                    : 'bg-emerald-500/20 text-emerald-200'
+                              }`}>
+                                {c.account_tier_label || c.tier}
+                              </span>
+                            )}
                             {c.custom_group && <span className="rounded bg-slate-800 px-1.5 py-0.2 text-[10px] text-slate-300">{c.custom_group}</span>}
                           </div>
                           <div className="flex items-center gap-3 text-[11px] tabular-nums">

@@ -406,6 +406,14 @@ def generate_device_profile(slot_id: str, template_id: str = "") -> dict[str, st
     }
 
 
+_CLONED_BASE_SSAID = "a18f416ff86aa11f"
+
+
+def _derive_slot_android_id(slot_id: str, serial: str = "") -> str:
+    seed = f"agui-ssaid:{slot_id}:{serial}".encode("utf-8")
+    return hashlib.sha256(seed).hexdigest()[:16]
+
+
 def _ensure_device_profile(root: Path, slot_id: str, template_id: str = "") -> dict[str, str]:
     vp = _slot_vault_dir(root, slot_id) / "device_profile.json"
     existing = _load_json(vp, {})
@@ -873,7 +881,7 @@ def _start_slot_tproxy(root: Path, slot_id: str, container_pid: int, proxy_port:
         f"nft add chain ip6 agui6 out '{{ type filter hook output priority filter ; }}' && "
         f"nft add rule ip6 agui6 out ip6 daddr ::1 accept && "
         f"nft add rule ip6 agui6 out drop && "
-        f"exec {shlex.quote(str(DEFAULT_TPROXY_BIN))} netns --sock {shlex.quote(str(sock_file))}"
+        f"exec {shlex.quote(str(DEFAULT_TPROXY_BIN))} netns --sock {shlex.quote(str(sock_file))} --dns-upstream 1.1.1.1:53"
     )
     cp = subprocess.run(
         [
@@ -1265,7 +1273,13 @@ def launch_social_slot(
             _run_adb(adb_bin, ["-s", serial, "root"], timeout=6.0)
             time.sleep(0.4)
             _run_adb(adb_bin, ["connect", serial], timeout=4.0)
-            _run_adb(adb_bin, ["-s", serial, "shell", "settings put global http_proxy :0; settings put system screen_off_timeout 1800000; input keyevent 224; wm dismiss-keyguard"], timeout=8.0)
+            _run_adb(adb_bin, ["-s", serial, "shell", "settings put global http_proxy 127.0.0.1:7890; settings put system screen_off_timeout 1800000; svc power stayon true; pm disable-user --user 0 org.chromium.webview_shell >/dev/null 2>&1 || true; input keyevent 224; wm dismiss-keyguard"], timeout=10.0)
+            if not entry.get("sealed"):
+                rc_aid, out_aid = _run_adb(adb_bin, ["-s", serial, "shell", "settings get secure android_id"], timeout=5.0)
+                cur_aid = (out_aid or "").strip().lower() if rc_aid == 0 else ""
+                if not cur_aid or cur_aid in ("null", _CLONED_BASE_SSAID):
+                    new_aid = _derive_slot_android_id(sid, str(dev_prof.get("serial") or ""))
+                    _run_adb(adb_bin, ["-s", serial, "shell", f"settings put secure android_id {new_aid}"], timeout=5.0)
 
         _run_adb(adb_bin, ["connect", serial], timeout=4.0)
         platform = str(entry.get("platform") or "multi").strip().lower()
@@ -1948,12 +1962,17 @@ def read_social_pool_detail(
         "disabled": disabled_cnt,
         "usable": ok_cnt,
     }
+    _sm_active = next((r["name"] for r in rows if r.get("container_state") == "running"), "")
+    for _r in rows:
+        _is_run = _r.get("container_state") == "running"
+        _r["server_active"] = _is_run
+        _r["active"] = bool(_sm_active and _r.get("name") == _sm_active)
     return {
         "pool": POOL_NAME,
         "label": "社交媒体手机池 (Redroid 隔离)",
         "kind": "mobile+overlay",
         "unit": "docker-redroid",
-        "active": next((r["name"] for r in rows if r["container_state"] == "running"), ""),
+        "active": _sm_active,
         "summary": summary,
         "policy": policy,
         "editable_policy_fields": ["max_hot", "max_warm", "gpu_mode", "fps"],

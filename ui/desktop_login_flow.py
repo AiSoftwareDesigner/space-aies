@@ -42,6 +42,7 @@ from typing import Any, Callable
 _THIS_UI_DIR = str(Path(__file__).resolve().parent)
 if _THIS_UI_DIR not in sys.path:
     sys.path.insert(0, _THIS_UI_DIR)
+import freefall_desktop_bridge as ffb  # noqa: E402
 _SHARED_BOTS_DIR = str(Path(__file__).resolve().parent.parent / "bots/shared")
 if _SHARED_BOTS_DIR not in sys.path:
     sys.path.insert(0, _SHARED_BOTS_DIR)
@@ -3707,6 +3708,28 @@ def _run_flow_worker(root: Path, flow: dict[str, Any], *, pools_mod: Any) -> Non
                     idle_reason = "account_banned"
                     keep_browser_alive = False
                     break
+                if (
+                    os.environ.get("AGUI_AUTO_FREEFALL", "1") != "0"
+                    and rc in ("account_mismatch", "manual_login", "security_challenge")
+                    and not has_cap
+                    and not (has_pw and not (pw_val and auto_fill_password))
+                    and not (has_totp and not totp_sec)
+                    and not has_tel
+                    and int(flow.get("_ff_gate_attempts") or 0) < 1
+                ):
+                    flow["_ff_gate_attempts"] = int(flow.get("_ff_gate_attempts") or 0) + 1
+                    ff_gate = _run_freefall_for_flow(
+                        root,
+                        flow,
+                        pools_mod=pools_mod,
+                        reason_code=rc,
+                        banner=banner,
+                        auto_trigger=True,
+                    )
+                    if not ff_gate.get("captcha_blocked") and int(ff_gate.get("mutating_count") or 0) > 0:
+                        stalled_ticks = 0
+                        time.sleep(1.8)
+                        continue
                 if _is_latest_active_flow_on_display(flow):
                     pools_mod._focus_pid_x11_window(str(flow.get("display") or ":98"), int(flow.get("pid") or 0), profile_dir=flow.get("profile_dir"))
                 extra_detail = str(vres.get("detail") or "")
@@ -3867,6 +3890,24 @@ def _run_flow_worker(root: Path, flow: dict[str, Any], *, pools_mod: Any) -> Non
                 time.sleep(1.0)
                 continue
             if stalled_ticks >= 10:
+                if (
+                    os.environ.get("AGUI_AUTO_FREEFALL", "1") != "0"
+                    and not has_cap
+                    and int(flow.get("_ff_auto_attempts") or 0) < 2
+                ):
+                    flow["_ff_auto_attempts"] = int(flow.get("_ff_auto_attempts") or 0) + 1
+                    ff_stalled = _run_freefall_for_flow(
+                        root,
+                        flow,
+                        pools_mod=pools_mod,
+                        reason_code="manual_login",
+                        banner=f"url={cur_url[:120]} title={title[:80]}",
+                        auto_trigger=True,
+                    )
+                    if not ff_stalled.get("captcha_blocked") and (ff_stalled.get("ok") or int(ff_stalled.get("mutating_count") or 0) > 0):
+                        stalled_ticks = 0
+                        time.sleep(1.8)
+                        continue
                 if _is_latest_active_flow_on_display(flow):
                     pools_mod._focus_pid_x11_window(str(flow.get("display") or ":98"), int(flow.get("pid") or 0), profile_dir=flow.get("profile_dir"))
                 _set_flow_state(flow, "needs_human", human_reason_code="manual_login", human_banner=HUMAN_REASON_BANNERS["manual_login"], last_step="no_more_auto_steps")
@@ -4250,6 +4291,83 @@ def get_login_flow(flow_id: str) -> dict[str, Any]:
     return {"ok": True, "flow": _public_flow(flow)}
 
 
+
+
+def _run_freefall_for_flow(
+    root: Path,
+    flow: dict[str, Any],
+    *,
+    pools_mod: Any,
+    custom_prompt: str = "",
+    reason_code: str = "",
+    banner: str = "",
+    auto_trigger: bool = False,
+) -> dict[str, Any]:
+    if _is_latest_active_flow_on_display(flow):
+        try:
+            pools_mod._focus_pid_x11_window(
+                str(flow.get("display") or ":98"),
+                int(flow.get("pid") or 0),
+                profile_dir=flow.get("profile_dir"),
+            )
+        except Exception:
+            pass
+    platform = str(flow.get("platform_label") or flow.get("platform") or "")
+    email = str(flow.get("email") or "")
+    acct = str(flow.get("account") or "")
+    rc = str(reason_code or flow.get("human_reason_code") or "")
+    bn = str(banner or flow.get("human_banner") or "")
+    if ffb.is_captcha_blocked_context(custom_prompt, bn, reason_code=rc):
+        res = {
+            "ok": False,
+            "status": "captcha_blocked",
+            "captcha_blocked": True,
+            "error": "检测到 CAPTCHA / 人机验证挑战，已保持人工验证保护",
+            "mutating_count": 0,
+            "command_count": 0,
+        }
+        flow["freefall_last"] = res
+        return res
+
+    base_p = custom_prompt.strip()
+    if not base_p:
+        acct_clause = f" If a Google or SSO account chooser is shown, click the account matching {email}." if email else ""
+        base_p = (
+            f"Complete the pending UI step on this {platform or 'web'} login/authorization window: "
+            "click Sign in with Google, Continue, Next, Allow, Authorize, Accept, Agree, Confirm, or dismiss blocking onboarding/cookie modals."
+            + acct_clause
+        )
+    prefix = "⚡ [Freefall自动代点]" if auto_trigger else "⚡ [Freefall手动触发]"
+    _append_flow_log(flow, f"{prefix} 开始观察桌面 ({flow.get('display') or ':98'}) 并执行视觉解卡...")
+    res = pools_mod.run_remote_desktop_freefall(
+        root,
+        str(flow.get("target") or "recovery"),
+        {
+            "prompt": base_p,
+            "reason_code": rc,
+            "context_hint": f"platform={platform} account={acct} email={email} note={bn}".strip(),
+            "timeout_sec": 40.0,
+        },
+    )
+    flow["freefall_last"] = {
+        "ok": bool(res.get("ok")),
+        "status": str(res.get("status") or ""),
+        "captcha_blocked": bool(res.get("captcha_blocked")),
+        "summary": str(res.get("summary") or res.get("error") or "")[:220],
+        "mutating_count": int(res.get("mutating_count") or 0),
+        "ts": int(time.time()),
+        "auto": auto_trigger,
+    }
+    flow["last_activity_at"] = time.time()
+    if res.get("captcha_blocked"):
+        _append_flow_log(flow, f"{prefix} 检测到人机验证挑战，按安全规则交由人工完成")
+    elif res.get("ok") or int(res.get("mutating_count") or 0) > 0:
+        _append_flow_log(flow, f"{prefix} 已执行 {res.get('mutating_count') or 0} 步点击/输入: {str(res.get('summary') or '完成')[:140]}")
+    else:
+        _append_flow_log(flow, f"{prefix} 未发现可推进按钮: {str(res.get('error') or res.get('summary') or '')[:140]}")
+    return res
+
+
 def action_login_flow(root: Path, flow_id: str, payload: dict[str, Any], *, pools_mod: Any) -> dict[str, Any]:
     fid = str(flow_id or "").strip()
     body = payload if isinstance(payload, dict) else {}
@@ -4271,6 +4389,26 @@ def action_login_flow(root: Path, flow_id: str, payload: dict[str, Any], *, pool
             _set_flow_state(flow, "auto_stepping", last_step="user_resumed")
             _append_flow_log(flow, "人工交还控制权，继续自动步进")
         return {"ok": True, "flow": _public_flow(flow)}
+    if kind in ("freefall", "freefall_auto", "skydive"):
+        ff_res = _run_freefall_for_flow(
+            root,
+            flow,
+            pools_mod=pools_mod,
+            custom_prompt=str(body.get("prompt") or body.get("text") or ""),
+            auto_trigger=False,
+        )
+        if not ff_res.get("captcha_blocked") and (ff_res.get("ok") or int(ff_res.get("mutating_count") or 0) > 0):
+            if flow.get("state") == "needs_human":
+                _set_flow_state(flow, "auto_stepping", last_step="freefall_resumed")
+            flow["_verify_now_event"].set()
+        msg_ff = str(ff_res.get("summary") or ff_res.get("error") or "Freefall 执行完毕")
+        return {
+            "ok": bool(ff_res.get("ok") or int(ff_res.get("mutating_count") or 0) > 0),
+            "captcha_blocked": bool(ff_res.get("captcha_blocked")),
+            "message": f"Freefall: {msg_ff}",
+            "freefall": ff_res,
+            "flow": _public_flow(flow),
+        }
     if kind == "pause":
         if flow.get("state") not in TERMINAL_FLOW_STATES:
             _set_flow_state(flow, "needs_human", human_reason_code="manual_login", human_banner="已手动暂停自动步进，请操作完成后点击「立即核验」。", last_step="user_paused")

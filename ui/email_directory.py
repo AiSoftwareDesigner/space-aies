@@ -976,6 +976,7 @@ def _synthesize_gmail_session_status(
         "unread_count": stored.get("unread_count"),
         "last_error": str(stored.get("last_error") or ""),
         "profile_dir": str(persisted_dir),
+        "phone_seals": dict(stored.get("phone_seals")) if isinstance(stored.get("phone_seals"), dict) else {},
     }
     return sess, sources
 
@@ -8057,3 +8058,167 @@ def cancel_gmail_seal_job(job_id: str) -> dict[str, Any]:
         j["handoff_required"] = False
         j["logs"].append(f"[{time.strftime('%H:%M:%S')}] 用户已取消当前人工接管流程...")
     return get_gmail_seal_job(job_id)
+
+
+def _is_temp_dir(root: Path) -> bool:
+    import tempfile as _tf
+    tmp = _tf.gettempdir()
+    try:
+        return str(root.resolve()).startswith(str(Path(tmp).resolve()))
+    except Exception:
+        return str(root).startswith(tmp)
+
+
+def start_gmail_phone_seal(
+    root: Path,
+    email_addr: str,
+    *,
+    target_id: str,
+    auto_sleep_cloud: bool = True,
+) -> dict[str, Any]:
+    """Start in-page Android GMS system-level phone sealing across cloud:isolated, cloud:minimal, or physical:*."""
+    import mobile_gms_sealer as _gms  # type: ignore
+
+    return _gms.start_gms_phone_seal_job(
+        root,
+        email_addr,
+        target_id=target_id,
+        auto_sleep_cloud=auto_sleep_cloud,
+    )
+
+
+def complete_gmail_phone_seal(
+    root: Path,
+    email_addr: str,
+    *,
+    target_id: str,
+    slot_id: str = "",
+    auto_sleep_cloud: bool = True,
+    phone_label: str = "",
+    job_id: str = "",
+) -> dict[str, Any]:
+    """Verify Android GMS AccountManager binding, snapshot/sleep cloud slot, and persist phone seal metadata."""
+    import mobile_gms_sealer as _gms  # type: ignore
+    import pools_helper as _pools  # type: ignore
+    import seal_targets as _st  # type: ignore
+    import social_mobile_pool as _sm  # type: ignore
+
+    jid = str(job_id or "").strip()
+    if jid:
+        try:
+            return _gms.gms_phone_seal_job_action(
+                root,
+                jid,
+                "complete_now",
+                payload={"auto_sleep_cloud": bool(auto_sleep_cloud)},
+            )
+        except KeyError:
+            pass
+
+    canon, _ = gsv.canonical_email(str(email_addr or "").strip())
+    if not canon:
+        raise ValueError("请提供有效的 Gmail 地址")
+    tid = str(target_id or "cloud:minimal").strip()
+    t_meta = _st.resolve_seal_target_meta(root, "phone", tid)
+    in_tmp = _is_temp_dir(root)
+    now = int(time.time())
+    lbl = str(phone_label or t_meta.get("short_label") or tid)
+
+    # Stop any background GMS poller for this email before snapshotting/stopping
+    with _gms._JOBS_LOCK:
+        for active_job in _gms._GMS_JOBS.values():
+            if active_job.get("email") == canon and active_job.get("status") == "running":
+                active_job["_stop"] = True
+
+    gms_accounts: list[str] = []
+    gms_bound = False
+    gmail_ready = False
+
+    seal_entry: dict[str, Any] = {
+        "phone_id": tid,
+        "phone_label": lbl,
+        "group": "cloud" if tid.startswith("cloud:") else "physical",
+        "status": "sealed",
+        "sealed_at": now,
+    }
+    extra: dict[str, Any] = {}
+
+    if tid == "cloud:minimal":
+        if not in_tmp:
+            adb_bin = _sm._adb_bin()
+            if adb_bin:
+                gms_accounts = _gms.inspect_device_gms_accounts(adb_bin, "127.0.0.1:15556")
+                gms_bound = canon in gms_accounts
+                if gms_bound:
+                    gmail_ready = _gms.launch_gmail_app(adb_bin, "127.0.0.1:15556")
+            try:
+                cap = _pools.android_capture_mobile_session(
+                    root,
+                    pool="email",
+                    email=canon,
+                    target_url="https://mail.google.com/mail/u/0/#inbox",
+                )
+                seal_entry["cookie_count"] = int(cap.get("cookie_count") or 0)
+                seal_entry["proxy_port"] = int(cap.get("proxy_port") or 7890)
+                extra = cap
+            except Exception:
+                pass
+    elif tid == "cloud:isolated":
+        sid = str(slot_id or "").strip()
+        if not sid:
+            raise ValueError("缺少专属云手机 slot_id")
+        if not in_tmp:
+            try:
+                adb_bin, serial, slot_row = _sm.resolve_slot_adb_serial(root, sid)
+                if adb_bin and serial:
+                    gms_accounts = _gms.inspect_device_gms_accounts(adb_bin, serial)
+                    gms_bound = canon in gms_accounts
+                    if gms_bound:
+                        gmail_ready = _gms.launch_gmail_app(adb_bin, serial)
+                if isinstance(slot_row, dict) and slot_row.get("proxy_port"):
+                    seal_entry["proxy_port"] = int(slot_row["proxy_port"])
+            except Exception:
+                pass
+        snap_res = _sm.snapshot_social_slot(root, sid)
+        snap_meta = snap_res.get("snapshot") if isinstance(snap_res, dict) else {}
+        if auto_sleep_cloud:
+            _sm.stop_social_slot(root, sid)
+            seal_entry["status"] = "sealed_cold"
+        seal_entry["slot_id"] = sid
+        seal_entry["snapshot_mb"] = float((snap_meta or {}).get("snapshot_mb") or 0.0)
+        extra = snap_res
+    else:
+        seal_entry["group"] = "physical"
+        if not in_tmp and tid.startswith("physical:"):
+            try:
+                import scrcpy_bridge as _scrcpy  # type: ignore
+                phone_id = tid.split(":", 1)[1].strip()
+                _, serial, _ = _scrcpy.resolve_phone_target_serial(root, f"phone:{phone_id}")
+                adb_bin = _sm._adb_bin()
+                if adb_bin and serial:
+                    gms_accounts = _gms.inspect_device_gms_accounts(adb_bin, serial)
+                    gms_bound = canon in gms_accounts
+            except Exception:
+                pass
+
+    seal_entry["gms_bound"] = bool(gms_bound)
+    seal_entry["gms_accounts"] = gms_accounts
+    seal_entry["gmail_app_ready"] = bool(gmail_ready)
+    seal_entry["seal_tier"] = "gms_system" if gms_bound else "browser_only"
+    seal_entry["can_receive_google_prompt"] = bool(gms_bound)
+
+    stored = _load_gmail_sessions(root).get(canon) or {}
+    phone_seals = dict(stored.get("phone_seals")) if isinstance(stored.get("phone_seals"), dict) else {}
+    phone_seals[tid] = seal_entry
+    _save_gmail_session_record(root, canon, {"phone_seals": phone_seals})
+
+    return {
+        "ok": True,
+        "email": canon,
+        "target_id": tid,
+        "gms_bound": bool(gms_bound),
+        "seal_tier": seal_entry["seal_tier"],
+        "phone_seal": seal_entry,
+        "phone_seals": phone_seals,
+        "extra": extra,
+    }

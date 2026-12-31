@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import RemoteDesktopViewer from './RemoteDesktopViewer';
+import PhoneChassisCard from './PhoneChassisCard';
 import BotDesktopMatrixCard from './BotDesktopMatrixCard';
 import { ActionBtn } from './UiPrimitives';
 
@@ -212,6 +213,8 @@ export default function RemoteDesktopTab({
   const [clearingFinished, setClearingFinished] = useState(false);
   const [hiddenFinishedIds, setHiddenFinishedIds] = useState({});
   const [activeDevice, setActiveDevice] = useState(null); // { pluginId, target, title, subtitle }
+  const [phoneLayout, setPhoneLayout] = useState('multi'); // 'multi' | 'single'
+  const [focusedPhoneTarget, setFocusedPhoneTarget] = useState('emulator');
   const [quickLaunchOpen, setQuickLaunchOpen] = useState(false);
   const [remoteStoreData, setRemoteStoreData] = useState(null);
   const [remoteStoreBusy, setRemoteStoreBusy] = useState('');
@@ -898,6 +901,7 @@ export default function RemoteDesktopTab({
     try {
       const res = await apiFetch(`/api/pools/remote-desktop/login-flows/${encodeURIComponent(fid)}/action`, {
         method: 'POST',
+        timeoutMs: kind === 'freefall' ? 65000 : 15000,
         body: JSON.stringify({ kind, ...extra }),
       });
       if (res?.dismissed) {
@@ -1033,7 +1037,9 @@ export default function RemoteDesktopTab({
 
   const connectedPhones = Array.isArray(phonesData?.phones) ? phonesData.phones : [];
   const tsPeers = Array.isArray(phonesData?.tailscale_peers) ? phonesData.tailscale_peers : [];
-  const vphoneTotalOnline = (androidStatus?.emulator_online ? 1 : 0) + emulatorTargets.length;
+  const runningSocialPhones = emulatorTargets.filter((e) => (e?.container_state || e?.state || 'running') === 'running').length;
+  const pausedSocialPhones = emulatorTargets.filter((e) => (e?.container_state || e?.state) === 'paused').length;
+  const vphoneTotalOnline = (androidStatus?.emulator_online ? 1 : 0) + runningSocialPhones;
   const activePluginMeta = effRemotePlugins.find((x) => x.id === (activeDevice?.pluginId || selectedPlugin)) || null;
   const goRemoteHome = () => {
     setActiveDevice(null);
@@ -1182,14 +1188,18 @@ export default function RemoteDesktopTab({
               const isCloud = rp.id === 'cloud-desktop';
               const IconComp = isVPhone ? Smartphone : isPPhone ? Wifi : Monitor;
               const statPill = isVPhone
-                ? `${vphoneTotalOnline} 台在线`
+                ? (androidStatus === null ? '检测中...' : `${vphoneTotalOnline} 台在线${pausedSocialPhones > 0 ? ` · ${pausedSocialPhones} 冻结` : ''}`)
                 : isPPhone
-                  ? `${connectedPhones.length} 已连 / ${tsPeers.length} 节点`
+                  ? (phonesData === null ? '检测中...' : `${connectedPhones.length} 已连 / ${tsPeers.length} 节点`)
                   : `${2 + (botDesktopsCount ?? 0)} 个桌面`;
               const subMetric = isVPhone
-                ? `极简手机 ${androidStatus?.emulator_online ? '在线' : '休眠'} · 社媒云手机 ${emulatorTargets.length} 台`
+                ? (androidStatus === null
+                  ? '正在读取虚拟手机与云手机容器状态...'
+                  : `极简手机 ${androidStatus?.emulator_online ? '在线' : '休眠'} · 社媒云手机 ${runningSocialPhones} 运行${pausedSocialPhones > 0 ? ` / ${pausedSocialPhones} 冻结` : ''}`)
                 : isPPhone
-                  ? `scrcpy ${phonesData?.scrcpy_available ? (phonesData?.scrcpy_version || '5.2') + ' 就绪' : '待安装'} · 局域网/USB/Tailscale`
+                  ? (phonesData === null
+                    ? '正在检测 scrcpy 与局域网/Tailscale 节点...'
+                    : `scrcpy ${phonesData?.scrcpy_available ? (phonesData?.scrcpy_version || '5.2') + ' 就绪' : '待安装'} · 局域网/USB/Tailscale`)
                   : `恢复桌面 :98 · 物理桌面 :0 · ${sessions.length} 个会话`;
 
               return (
@@ -1437,188 +1447,178 @@ export default function RemoteDesktopTab({
           </div>
 
           {/* 2A: Virtual Phones List */}
-          {selectedPlugin === 'virtual-phone' && (
-            <div className="space-y-4">
-              <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                {/* Primary Minimal Recovery Redroid Phone Card */}
-                <div className="flex flex-col justify-between gap-4 rounded-2xl border border-amber-500/35 bg-[#0d1424] p-4">
-                  <div className="space-y-2">
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex items-center gap-2.5">
-                        <div className="flex h-10 w-10 items-center justify-center rounded-xl border border-amber-500/40 bg-amber-500/15 text-amber-300">
-                          <Smartphone className="h-5 w-5" />
-                        </div>
-                        <div>
-                          <div className="text-sm font-semibold text-slate-100">极简手机 (Redroid 13)</div>
-                          <div className="font-mono text-[10.5px] text-slate-400">:15556 · 恢复/Gmail专用</div>
-                        </div>
-                      </div>
-                      <span className={`rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                        androidStatus?.emulator_online ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400'
-                      }`}>
-                        {androidStatus?.emulator_online ? `在线 · ${androidStatus.anon_mb || androidStatus.memory_mb || 0}MB` : '休眠中'}
-                      </span>
-                    </div>
-                    {androidStatus?.active_chrome_session?.email && (
-                      <div className="truncate rounded-lg border border-slate-800 bg-[#080d18] px-2.5 py-1.5 font-mono text-[11px] text-emerald-300">
-                        当前固化: {androidStatus.active_chrome_session.email}
-                      </div>
-                    )}
+          {selectedPlugin === 'virtual-phone' && (() => {
+            const activeKey = androidStatus?.active_chrome_session?.key || '';
+            const primaryPhone = {
+              id: 'emulator',
+              target: 'emulator',
+              name: '极简手机 (Redroid 13)',
+              subtitle: '恢复 / Gmail 专用',
+              model: 'Redroid 13 · GMS + Chrome',
+              serial: androidStatus?.device_serial || '127.0.0.1:15556',
+              proxyPort: androidStatus?.active_chrome_session?.proxy_port || '',
+              resolution: '540 × 960',
+              kind: 'emulator',
+              online: Boolean(androidStatus?.emulator_online),
+              paused: false,
+              memUsedMb: Number(androidStatus?.anon_mb || androidStatus?.memory_mb || 0),
+              memLimitMb: 2048,
+              snapshots: (Array.isArray(androidStatus?.saved_chrome_sessions) ? androidStatus.saved_chrome_sessions : []).map((sv) => ({
+                key: sv.key,
+                label: sv.email || (sv.pool ? `${sv.pool}/${sv.account}` : sv.account) || sv.key,
+                proxyPort: sv.proxy_port || 7890,
+                cookieCount: sv.cookie_count || 0,
+                active: activeKey === sv.key,
+              })),
+              components: [
+                { k: 'Chrome', v: androidStatus?.chrome_installed ? '已就绪' : '待安装', ok: Boolean(androidStatus?.chrome_installed) },
+                { k: 'GMS', v: androidStatus?.gms_installed ? '已就绪' : '待安装', ok: Boolean(androidStatus?.gms_installed) },
+                { k: 'Gmail', v: androidStatus?.gmail_installed ? '已就绪' : '待安装', ok: Boolean(androidStatus?.gmail_installed) },
+              ],
+            };
+            const socialPhones = emulatorTargets.map((et) => ({
+              id: et.target,
+              target: et.target,
+              name: et.name || et.target,
+              subtitle: et.platform_label || et.platform || '社媒隔离机',
+              model: `Redroid 13 · ${et.platform_label || et.platform || '隔离容器'}`,
+              serial: et.adb_port ? `127.0.0.1:${et.adb_port}` : et.target,
+              proxyPort: et.proxy_port || '',
+              resolution: '540 × 960',
+              kind: 'social-emulator',
+              online: et.container_state !== 'paused',
+              paused: et.container_state === 'paused',
+              memUsedMb: Number(et.memory_mb || 0),
+              memLimitMb: 1536,
+              handle: et.handle || '',
+              snapshots: [],
+              components: [
+                { k: '网络命名空间', v: '已隔离', ok: true },
+                { k: '代理端口', v: et.proxy_port ? `:${et.proxy_port}` : '-', ok: Boolean(et.proxy_port) },
+                { k: '状态', v: et.container_state === 'paused' ? '已冻结' : '运行中', ok: et.container_state !== 'paused' },
+              ],
+            }));
+            const allVirtualPhones = [primaryPhone, ...socialPhones];
+            const activeSingleTarget = allVirtualPhones.some((p) => p.target === focusedPhoneTarget)
+              ? focusedPhoneTarget
+              : allVirtualPhones[0].target;
+            const visiblePhones = phoneLayout === 'single'
+              ? allVirtualPhones.filter((p) => p.target === activeSingleTarget)
+              : allVirtualPhones;
+
+            return (
+              <div className="space-y-4">
+                <div className="flex flex-wrap items-center justify-between gap-2.5">
+                  <div className="flex flex-wrap items-center gap-2 text-xs text-slate-400">
+                    <span>点击任意手机即可直接键鼠操控，每台机身自带 <strong className="text-slate-200">屏幕 / 固化 / 本机</strong> 半屏抽屉与右上角 <strong className="text-slate-200">全屏</strong> 按钮。</span>
                   </div>
-                  <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
-                    <span className="text-[11px] text-slate-400">已存快照 {(androidStatus?.saved_chrome_sessions || []).length} 个</span>
-                    <button
-                      type="button"
-                      onClick={() => openDevice('virtual-phone', 'emulator', '极简手机 (Redroid 13)', ':15556')}
-                      className="inline-flex items-center gap-1 rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
-                    >
-                      进入远程画面 →
-                    </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <div className="inline-flex rounded-xl border border-slate-800 bg-[#0b1120] p-0.5 text-xs">
+                      <button
+                        type="button"
+                        onClick={() => setPhoneLayout('multi')}
+                        className={`rounded-lg px-3 py-1 transition ${
+                          phoneLayout === 'multi' ? 'bg-cyan-500 font-semibold text-slate-950' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        多机并排 ({allVirtualPhones.length})
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPhoneLayout('single')}
+                        className={`rounded-lg px-3 py-1 transition ${
+                          phoneLayout === 'single' ? 'bg-cyan-500 font-semibold text-slate-950' : 'text-slate-400 hover:text-slate-200'
+                        }`}
+                      >
+                        单机专注
+                      </button>
+                    </div>
+                    <ActionBtn size="xs" onClick={loadAndroidStatus}>
+                      <RefreshCw className="h-3 w-3" /> 刷新状态
+                    </ActionBtn>
                   </div>
                 </div>
 
-                {/* Social Cloud Phone Container Cards */}
-                {emulatorTargets.map((et) => (
-                  <div key={et.target} className="flex flex-col justify-between gap-4 rounded-2xl border border-emerald-500/30 bg-[#0d1424] p-4">
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="flex items-center gap-2.5 min-w-0">
-                          <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-xl border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
-                            <Smartphone className="h-5 w-5" />
-                          </div>
-                          <div className="min-w-0">
-                            <div className="truncate text-sm font-semibold text-slate-100">{et.name}</div>
-                            <div className="font-mono text-[10.5px] text-slate-400">{et.platform_label || et.platform} · 代理 :{et.proxy_port}</div>
-                          </div>
-                        </div>
-                        <span className={`shrink-0 rounded-full border px-2 py-0.5 text-[10px] font-medium ${
-                          et.container_state === 'paused' ? 'border-amber-500/40 bg-amber-500/15 text-amber-200' : 'border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
-                        }`}>
-                          {et.container_state === 'paused' ? '已冻结' : `在线 · ${et.memory_mb || 0}MB`}
-                        </span>
-                      </div>
-                      {et.handle && (
-                        <div className="truncate text-[11px] text-slate-400">账号标识: <span className="text-slate-200">{et.handle}</span></div>
-                      )}
-                    </div>
-                    <div className="flex items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
-                      <span className="font-mono text-[10.5px] text-slate-500">ADB :{et.adb_port || '-'}</span>
+                {phoneLayout === 'single' && allVirtualPhones.length > 1 && (
+                  <div className="flex flex-wrap items-center justify-center gap-1.5">
+                    {allVirtualPhones.map((ph) => (
                       <button
+                        key={ph.id}
                         type="button"
-                        onClick={() => openDevice('virtual-phone', et.target, et.name, `${et.platform_label || et.platform} · :${et.proxy_port}`)}
-                        className="inline-flex items-center gap-1 rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+                        onClick={() => setFocusedPhoneTarget(ph.target)}
+                        className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs transition ${
+                          activeSingleTarget === ph.target
+                            ? 'border-cyan-400/70 bg-cyan-500/20 font-semibold text-cyan-100'
+                            : 'border-slate-800 bg-[#0d1424] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                        }`}
                       >
-                        进入远程画面 →
+                        <span className={`h-1.5 w-1.5 rounded-full ${ph.online ? 'bg-emerald-400' : 'bg-slate-600'}`} />
+                        {ph.name}
                       </button>
-                    </div>
+                    ))}
                   </div>
-                ))}
-              </div>
+                )}
 
-              {/* Keep full existing Minimal Android quick operations bar */}
-        {/* Minimal Android (Redroid 13) Status & Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#080d18] px-3 py-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <Smartphone className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-            <span className="font-medium text-slate-200">极简手机 (Redroid 13)</span>
-            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.emulator_online ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400'}`}>
-              {androidStatus?.emulator_online
-                ? `在线 · ${androidStatus.anon_mb ? `${androidStatus.anon_mb}MB` : `${androidStatus.memory_mb || 0}MB`} 内存`
-                : '已停机 (0MB 内存)'}
-            </span>
-            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.chrome_installed ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200' : 'border-slate-700 bg-slate-900 text-slate-400'}`}>
-              手机Chrome: {androidStatus?.chrome_installed ? '已就绪' : (androidStatus?.emulator_online ? '待安装' : '停机待启')}
-            </span>
-            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.gms_installed && androidStatus?.gmail_installed ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200' : (androidStatus?.gms_installed ? 'border-amber-500/40 bg-amber-500/15 text-amber-200' : 'border-slate-700 bg-slate-900 text-slate-400')}`}>
-              GMS+Gmail: {androidStatus?.gms_installed && androidStatus?.gmail_installed ? '已就绪' : (androidStatus?.gms_installed ? 'GMS就绪' : (androidStatus?.emulator_online ? '待安装' : '停机待启'))}
-            </span>
-            {(androidStatus?.active_chrome_session?.email || androidStatus?.active_chrome_session?.account) && (
-              <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
-                已固化手机态: {androidStatus.active_chrome_session.email || `${androidStatus.active_chrome_session.pool}/${androidStatus.active_chrome_session.account}`} (:{androidStatus.active_chrome_session.proxy_port || 7890})
-              </span>
-            )}
-            {Array.isArray(androidStatus?.saved_chrome_sessions) && androidStatus.saved_chrome_sessions.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[10px] text-slate-400">切换已固化:</span>
-                {androidStatus.saved_chrome_sessions.slice(0, 6).map((sv) => {
-                  const isAct = androidStatus?.active_chrome_session?.key === sv.key;
-                  const lbl = sv.email || (sv.pool ? `${sv.pool}/${sv.account}` : sv.account) || sv.key;
-                  return (
-                    <button
-                      key={sv.key}
-                      type="button"
-                      disabled={Boolean(mobileBusy)}
-                      onClick={() => restoreMobileSession(sv.key)}
-                      title={`恢复固化账号 ${lbl} (${sv.cookie_count || 0} Cookie · :${sv.proxy_port || 7890})`}
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
-                        isAct
-                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100'
-                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-400/60 hover:text-amber-100'
-                      }`}
-                    >
-                      {mobileBusy === `restore:${sv.key}` ? '切换中...' : lbl}
-                    </button>
-                  );
-                })}
+                <div className="flex flex-wrap items-start justify-center gap-6 py-1">
+                  {visiblePhones.map((ph) => (
+                    <PhoneChassisCard
+                      key={ph.id}
+                      phone={ph}
+                      isActive={isActive && isPluginListView}
+                      focused={focusedPhoneTarget === ph.target}
+                      onFocus={() => setFocusedPhoneTarget(ph.target)}
+                      layoutMode={phoneLayout}
+                      mobileBusy={ph.kind === 'emulator' ? mobileBusy : ''}
+                      onCaptureSeal={ph.kind === 'emulator' ? captureMobileSession : undefined}
+                      onRestoreSnapshot={ph.kind === 'emulator' ? restoreMobileSession : undefined}
+                      onLaunchApp={ph.kind === 'emulator' ? launchAndroidApp : undefined}
+                      onStartPhone={ph.kind === 'emulator' ? launchMinimalPhone : undefined}
+                      onStopPhone={ph.kind === 'emulator' ? stopMinimalPhone : undefined}
+                      onRefreshMeta={loadAndroidStatus}
+                    />
+                  ))}
+                </div>
               </div>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {!androidStatus?.emulator_online ? (
-              <ActionBtn size="xs" variant="primary" loading={mobileBusy === 'launch'} onClick={launchMinimalPhone}>
-                <Play className="h-3 w-3" /> 启动极简手机
-              </ActionBtn>
-            ) : (
-              <>
-                <ActionBtn size="xs" onClick={() => setTarget('emulator')}>
-                  <Smartphone className="h-3 w-3" /> 切到手机画面
-                </ActionBtn>
-                <ActionBtn size="xs" variant="warning" loading={mobileBusy === 'capture'} onClick={captureMobileSession} title="采集当前手机 Chrome 里的登录 Cookie 与存储并永久固化保存">
-                  <Save className="h-3 w-3" /> 固化当前手机
-                </ActionBtn>
-                <ActionBtn size="xs" variant="success" loading={mobileBusy === 'app:gmail'} onClick={() => launchAndroidApp('gmail')} title="在容器手机里打开官方 Gmail App">
-                  <Globe className="h-3 w-3" /> 打开 Gmail
-                </ActionBtn>
-                <ActionBtn size="xs" variant="primary" loading={mobileBusy === 'app:add_google_account'} onClick={() => launchAndroidApp('add_google_account')} title="在容器手机里通过 GMS 登录 Google 系统账号（可接 Google Prompt 推送）">
-                  <KeyRound className="h-3 w-3" /> 添加Google账号
-                </ActionBtn>
-                <ActionBtn size="xs" variant="danger" loading={mobileBusy === 'stop'} onClick={stopMinimalPhone} title="停机前自动刷盘固化 Chrome 数据并释放内存">
-                  <Power className="h-3 w-3" /> 停机省内存
-                </ActionBtn>
-              </>
-            )}
-            <ActionBtn size="xs" onClick={loadAndroidStatus}>
-              <RefreshCw className="h-3 w-3" />
-            </ActionBtn>
-          </div>
-        </div>
-
-            </div>
-          )}
+            );
+          })()}
 
           {/* 2B: Physical Phones List & Pairing Controls */}
           {selectedPlugin === 'physical-phone' && (
             <div className="space-y-4">
               {connectedPhones.length > 0 && (
-                <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-3">
-                  {connectedPhones.map((ph) => (
-                    <div key={ph.id} className="flex flex-col justify-between gap-3 rounded-2xl border border-cyan-500/35 bg-[#0d1424] p-4">
-                      <div className="space-y-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="truncate text-sm font-semibold text-slate-100">{ph.alias || ph.model || ph.id}</span>
-                          <span className="rounded-full border border-emerald-500/35 bg-emerald-500/15 px-2 py-0.5 text-[10px] text-emerald-300">已连接</span>
-                        </div>
-                        <div className="font-mono text-[11px] text-slate-400">{ph.serial || ph.id}</div>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => openDevice('physical-phone', ph.target || `phone:${ph.id}`, ph.alias || ph.model || ph.id, ph.serial || '')}
-                        className="inline-flex w-full items-center justify-center gap-1 rounded-xl bg-cyan-500 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
-                      >
-                        进入远程投屏 →
-                      </button>
-                    </div>
-                  ))}
+                <div className="flex flex-wrap items-start justify-center gap-6 py-1">
+                  {connectedPhones.map((ph) => {
+                    const tgt = ph.target || `phone:${ph.id}`;
+                    return (
+                      <PhoneChassisCard
+                        key={ph.id}
+                        phone={{
+                          id: ph.id,
+                          target: tgt,
+                          name: ph.alias || ph.model || ph.id,
+                          subtitle: ph.transport || '真机直连',
+                          model: ph.model || 'Android 真机',
+                          serial: ph.serial || ph.id,
+                          proxyPort: '',
+                          kind: 'physical',
+                          online: true,
+                          paused: false,
+                          memUsedMb: 0,
+                          memLimitMb: 0,
+                          snapshots: [],
+                          components: [
+                            { k: '传输', v: ph.stream_backend || 'adb', ok: true },
+                            { k: '状态', v: '已连接', ok: true },
+                          ],
+                        }}
+                        isActive={isActive && isPluginListView}
+                        focused={focusedPhoneTarget === tgt}
+                        onFocus={() => setFocusedPhoneTarget(tgt)}
+                        layoutMode={connectedPhones.length === 1 ? 'single' : 'multi'}
+                        onRefreshMeta={() => loadPhones({ includeTailscale: false })}
+                      />
+                    );
+                  })}
                 </div>
               )}
         {/* Personal Phone Direct Control (Tailscale Wireless Debugging + scrcpy + scrcpy-mcp) */}
@@ -2063,6 +2063,15 @@ export default function RemoteDesktopTab({
                     <div className="flex flex-wrap items-center gap-1">
                       {!TERMINAL_STATES.has(fl.state) && (
                         <>
+                          <ActionBtn
+                            size="xs"
+                            variant="primary"
+                            loading={actionBusyId === `${fl.flow_id}:freefall`}
+                            onClick={() => runFlowAction(fl, 'freefall')}
+                            title="调用 Freefall v0.5 (Skydive) 视觉代理自动点击当前登录/授权/选号弹窗"
+                          >
+                            <Zap className="h-3 w-3 text-amber-300" /> Freefall代点
+                          </ActionBtn>
                           <ActionBtn size="xs" variant="success" loading={actionBusyId === `${fl.flow_id}:verify_now`} onClick={() => runFlowAction(fl, 'verify_now')}>
                             <CheckCircle2 className="h-3 w-3" /> 我已完成，立即核验
                           </ActionBtn>
@@ -2482,88 +2491,6 @@ export default function RemoteDesktopTab({
             </div>
           </div>
 
-          {activeDevice?.pluginId === 'virtual-phone' && target === 'emulator' && (
-            <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-2">
-        {/* Minimal Android (Redroid 13) Status & Controls */}
-        <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800/80 bg-[#080d18] px-3 py-2 text-[11px]">
-          <div className="flex flex-wrap items-center gap-2">
-            <Smartphone className="h-3.5 w-3.5 text-amber-300 shrink-0" />
-            <span className="font-medium text-slate-200">极简手机 (Redroid 13)</span>
-            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.emulator_online ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-300' : 'border-slate-700 bg-slate-900 text-slate-400'}`}>
-              {androidStatus?.emulator_online
-                ? `在线 · ${androidStatus.anon_mb ? `${androidStatus.anon_mb}MB` : `${androidStatus.memory_mb || 0}MB`} 内存`
-                : '已停机 (0MB 内存)'}
-            </span>
-            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.chrome_installed ? 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200' : 'border-slate-700 bg-slate-900 text-slate-400'}`}>
-              手机Chrome: {androidStatus?.chrome_installed ? '已就绪' : (androidStatus?.emulator_online ? '待安装' : '停机待启')}
-            </span>
-            <span className={`rounded border px-1.5 py-0.5 ${androidStatus?.gms_installed && androidStatus?.gmail_installed ? 'border-emerald-500/40 bg-emerald-500/15 text-emerald-200' : (androidStatus?.gms_installed ? 'border-amber-500/40 bg-amber-500/15 text-amber-200' : 'border-slate-700 bg-slate-900 text-slate-400')}`}>
-              GMS+Gmail: {androidStatus?.gms_installed && androidStatus?.gmail_installed ? '已就绪' : (androidStatus?.gms_installed ? 'GMS就绪' : (androidStatus?.emulator_online ? '待安装' : '停机待启'))}
-            </span>
-            {(androidStatus?.active_chrome_session?.email || androidStatus?.active_chrome_session?.account) && (
-              <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 font-mono text-[10px] text-amber-200">
-                已固化手机态: {androidStatus.active_chrome_session.email || `${androidStatus.active_chrome_session.pool}/${androidStatus.active_chrome_session.account}`} (:{androidStatus.active_chrome_session.proxy_port || 7890})
-              </span>
-            )}
-            {Array.isArray(androidStatus?.saved_chrome_sessions) && androidStatus.saved_chrome_sessions.length > 0 && (
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="text-[10px] text-slate-400">切换已固化:</span>
-                {androidStatus.saved_chrome_sessions.slice(0, 6).map((sv) => {
-                  const isAct = androidStatus?.active_chrome_session?.key === sv.key;
-                  const lbl = sv.email || (sv.pool ? `${sv.pool}/${sv.account}` : sv.account) || sv.key;
-                  return (
-                    <button
-                      key={sv.key}
-                      type="button"
-                      disabled={Boolean(mobileBusy)}
-                      onClick={() => restoreMobileSession(sv.key)}
-                      title={`恢复固化账号 ${lbl} (${sv.cookie_count || 0} Cookie · :${sv.proxy_port || 7890})`}
-                      className={`rounded border px-1.5 py-0.5 font-mono text-[10px] transition ${
-                        isAct
-                          ? 'border-emerald-400/70 bg-emerald-500/20 text-emerald-100'
-                          : 'border-slate-700 bg-slate-900 text-slate-300 hover:border-amber-400/60 hover:text-amber-100'
-                      }`}
-                    >
-                      {mobileBusy === `restore:${sv.key}` ? '切换中...' : lbl}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-          </div>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {!androidStatus?.emulator_online ? (
-              <ActionBtn size="xs" variant="primary" loading={mobileBusy === 'launch'} onClick={launchMinimalPhone}>
-                <Play className="h-3 w-3" /> 启动极简手机
-              </ActionBtn>
-            ) : (
-              <>
-                <ActionBtn size="xs" onClick={() => setTarget('emulator')}>
-                  <Smartphone className="h-3 w-3" /> 切到手机画面
-                </ActionBtn>
-                <ActionBtn size="xs" variant="warning" loading={mobileBusy === 'capture'} onClick={captureMobileSession} title="采集当前手机 Chrome 里的登录 Cookie 与存储并永久固化保存">
-                  <Save className="h-3 w-3" /> 固化当前手机
-                </ActionBtn>
-                <ActionBtn size="xs" variant="success" loading={mobileBusy === 'app:gmail'} onClick={() => launchAndroidApp('gmail')} title="在容器手机里打开官方 Gmail App">
-                  <Globe className="h-3 w-3" /> 打开 Gmail
-                </ActionBtn>
-                <ActionBtn size="xs" variant="primary" loading={mobileBusy === 'app:add_google_account'} onClick={() => launchAndroidApp('add_google_account')} title="在容器手机里通过 GMS 登录 Google 系统账号（可接 Google Prompt 推送）">
-                  <KeyRound className="h-3 w-3" /> 添加Google账号
-                </ActionBtn>
-                <ActionBtn size="xs" variant="danger" loading={mobileBusy === 'stop'} onClick={stopMinimalPhone} title="停机前自动刷盘固化 Chrome 数据并释放内存">
-                  <Power className="h-3 w-3" /> 停机省内存
-                </ActionBtn>
-              </>
-            )}
-            <ActionBtn size="xs" onClick={loadAndroidStatus}>
-              <RefreshCw className="h-3 w-3" />
-            </ActionBtn>
-          </div>
-        </div>
-
-            </div>
-          )}
-
           {activeDevice?.pluginId === 'cloud-desktop' && (activeFlows.length > 0 || sessions.length > 0) && (
             <div className="space-y-2">
         {/* Active 5-step Auto-Login Flows & Human Takeover Banners */}
@@ -2887,16 +2814,68 @@ export default function RemoteDesktopTab({
             </div>
           )}
 
-          <RemoteDesktopViewer
-            active={isActive && isViewerMode}
-            target={target}
-            defaultPreset="fast"
-            tall
-            onTargetChange={(nextT) => {
-              setTarget(nextT);
-              setActiveDevice((prev) => prev ? { ...prev, target: nextT, title: nextT } : { pluginId: 'cloud-desktop', target: nextT, title: nextT });
-            }}
-          />
+          {(activeDevice?.pluginId === 'virtual-phone' || activeDevice?.pluginId === 'physical-phone') ? (() => {
+            const isPrimaryEmu = target === 'emulator';
+            const isPhys = activeDevice?.pluginId === 'physical-phone';
+            const matchedEt = emulatorTargets.find((et) => et.target === target);
+            const activeKey = androidStatus?.active_chrome_session?.key || '';
+            const singlePhone = {
+              id: target,
+              target,
+              name: activeDevice?.title || matchedEt?.name || target,
+              subtitle: activeDevice?.subtitle || '',
+              model: isPhys ? 'Android 真机' : (matchedEt ? `Redroid 13 · ${matchedEt.platform_label || matchedEt.platform}` : 'Redroid 13 · GMS + Chrome'),
+              serial: isPrimaryEmu ? (androidStatus?.device_serial || '127.0.0.1:15556') : (matchedEt?.adb_port ? `127.0.0.1:${matchedEt.adb_port}` : target),
+              proxyPort: isPrimaryEmu ? (androidStatus?.active_chrome_session?.proxy_port || '') : (matchedEt?.proxy_port || ''),
+              resolution: '540 × 960',
+              kind: isPhys ? 'physical' : (isPrimaryEmu ? 'emulator' : 'social-emulator'),
+              online: isPrimaryEmu ? Boolean(androidStatus?.emulator_online) : (matchedEt ? matchedEt.container_state !== 'paused' : true),
+              paused: matchedEt?.container_state === 'paused',
+              memUsedMb: isPrimaryEmu ? Number(androidStatus?.anon_mb || androidStatus?.memory_mb || 0) : Number(matchedEt?.memory_mb || 0),
+              memLimitMb: isPrimaryEmu ? 2048 : 1536,
+              handle: matchedEt?.handle || '',
+              snapshots: isPrimaryEmu ? (Array.isArray(androidStatus?.saved_chrome_sessions) ? androidStatus.saved_chrome_sessions : []).map((sv) => ({
+                key: sv.key,
+                label: sv.email || (sv.pool ? `${sv.pool}/${sv.account}` : sv.account) || sv.key,
+                proxyPort: sv.proxy_port || 7890,
+                cookieCount: sv.cookie_count || 0,
+                active: activeKey === sv.key,
+              })) : [],
+              components: isPrimaryEmu ? [
+                { k: 'Chrome', v: androidStatus?.chrome_installed ? '已就绪' : '待安装', ok: Boolean(androidStatus?.chrome_installed) },
+                { k: 'GMS', v: androidStatus?.gms_installed ? '已就绪' : '待安装', ok: Boolean(androidStatus?.gms_installed) },
+                { k: 'Gmail', v: androidStatus?.gmail_installed ? '已就绪' : '待安装', ok: Boolean(androidStatus?.gmail_installed) },
+              ] : [],
+            };
+            return (
+              <div className="flex justify-center py-2">
+                <PhoneChassisCard
+                  phone={singlePhone}
+                  isActive={isActive && isViewerMode}
+                  focused
+                  layoutMode="single"
+                  mobileBusy={isPrimaryEmu ? mobileBusy : ''}
+                  onCaptureSeal={isPrimaryEmu ? captureMobileSession : undefined}
+                  onRestoreSnapshot={isPrimaryEmu ? restoreMobileSession : undefined}
+                  onLaunchApp={isPrimaryEmu ? launchAndroidApp : undefined}
+                  onStartPhone={isPrimaryEmu ? launchMinimalPhone : undefined}
+                  onStopPhone={isPrimaryEmu ? stopMinimalPhone : undefined}
+                  onRefreshMeta={() => (isPhys ? loadPhones({ includeTailscale: false }) : loadAndroidStatus())}
+                />
+              </div>
+            );
+          })() : (
+            <RemoteDesktopViewer
+              active={isActive && isViewerMode}
+              target={target}
+              defaultPreset="fast"
+              tall
+              onTargetChange={(nextT) => {
+                setTarget(nextT);
+                setActiveDevice((prev) => prev ? { ...prev, target: nextT, title: nextT } : { pluginId: 'cloud-desktop', target: nextT, title: nextT });
+              }}
+            />
+          )}
         </div>
       )}
 

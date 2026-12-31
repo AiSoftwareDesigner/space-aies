@@ -91,7 +91,8 @@ export function BridgesTab({ bridges: bridgesProp, overviewError = '', loadingOv
       });
       notify(`${isRebind ? '已换绑' : '已新增绑定'} ${provider}: ${channel.trim()} → ${account.trim()}`, 'success');
       setBindForm({ provider: '', channel: '', account: '', conv_url: '', isRebind: false });
-      onRefresh();
+      fetchBridges(true);
+      onRefresh?.();
     } catch (err) {
       notify(`保存绑定失败: ${err.message}`, 'error');
     } finally {
@@ -103,7 +104,8 @@ export function BridgesTab({ bridges: bridgesProp, overviewError = '', loadingOv
     try {
       await apiFetch(`/api/bridges/${provider}/unbind`, { method: 'POST', body: JSON.stringify({ channel }) });
       notify(`已解除 ${provider} 通道 ${channel} 绑定`, 'success');
-      onRefresh();
+      fetchBridges(true);
+      onRefresh?.();
     } catch (e) {
       notify(`解绑失败: ${e.message}`, 'error');
     }

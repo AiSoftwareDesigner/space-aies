@@ -46,6 +46,8 @@ import remote_device_plugins as remote_plug  # noqa: E402
 import network_helper as net_helper  # noqa: E402
 import scrcpy_bridge  # noqa: E402
 import bot_desktop_engine  # noqa: E402
+import seal_targets  # noqa: E402
+import x_account_pool as x_pool  # noqa: E402
 
 BIN_DIR = Path(__file__).resolve().parents[1] / "bin"
 if str(BIN_DIR) not in sys.path:
@@ -154,8 +156,8 @@ class AiGroupChatUiApp:
         import concurrent.futures, functools
         self._functools = functools
         self._desktop_executor = concurrent.futures.ThreadPoolExecutor(max_workers=12, thread_name_prefix="agui-desk")
-        self._stream_frame_executor = concurrent.futures.ThreadPoolExecutor(max_workers=6, thread_name_prefix="agui-frame")
-        self._stream_input_executor = concurrent.futures.ThreadPoolExecutor(max_workers=4, thread_name_prefix="agui-input")
+        self._stream_frame_executor = concurrent.futures.ThreadPoolExecutor(max_workers=10, thread_name_prefix="agui-frame")
+        self._stream_input_executor = concurrent.futures.ThreadPoolExecutor(max_workers=8, thread_name_prefix="agui-input")
         self._active_remote_ws: set[Any] = set()
         self._read_executor = concurrent.futures.ThreadPoolExecutor(max_workers=16, thread_name_prefix="agui-read")
         self._agy_quota_jobs: dict[str, dict[str, Any]] = {}
@@ -377,7 +379,7 @@ class AiGroupChatUiApp:
         except Exception:
             pass
         pending_tasks: list[asyncio.Task[Any]] = []
-        for task_map in (self._group_tasks, self._preflight_tasks, self._solo_tasks):
+        for task_map in (self._group_tasks, self._preflight_tasks, self._solo_tasks, getattr(self, "_agy_quota_tasks", {}), getattr(self, "_read_inflight", {})):
             for _rid, t in list(task_map.items()):
                 if t and not t.done():
                     t.cancel()
@@ -411,7 +413,7 @@ class AiGroupChatUiApp:
             _ex = getattr(self, _ex_attr, None)
             if _ex is not None:
                 try:
-                    _ex.shutdown(wait=False, cancel_futures=True)
+                    _ex.shutdown(wait=(_ex_attr == "_read_executor"), cancel_futures=True)
                 except Exception:
                     pass
 
@@ -488,8 +490,8 @@ class AiGroupChatUiApp:
             if cached and cached[0] == st.st_mtime_ns and cached[1] == st.st_size:
                 gz_bytes, ctype = cached[2], cached[3]
             else:
-                raw_bytes = await asyncio.to_thread(p.read_bytes)
-                gz_bytes = await asyncio.to_thread(gzip.compress, raw_bytes, 4)
+                raw_bytes = await self._run_read(p.read_bytes)
+                gz_bytes = await self._run_read(gzip.compress, raw_bytes, 4)
                 ctype = {
                     ".js": "application/javascript",
                     ".mjs": "application/javascript",
@@ -518,7 +520,7 @@ class AiGroupChatUiApp:
         ctype = (resp.content_type or "").lower()
         if not (ctype.startswith("application/json") or ctype.startswith("text/") or ctype in ("application/javascript", "image/svg+xml")):
             return resp
-        gz_bytes = gzip.compress(bytes(body), compresslevel=3) if len(body) < 65536 else await asyncio.to_thread(gzip.compress, bytes(body), 3)
+        gz_bytes = gzip.compress(bytes(body), compresslevel=3) if len(body) < 65536 else await self._run_read(gzip.compress, bytes(body), 3)
         if len(gz_bytes) >= len(body):
             return resp
         resp.body = gz_bytes
@@ -1601,7 +1603,30 @@ class AiGroupChatUiApp:
                 now = int(time.time())
                 # 1. Periodic incremental quota patrol (defer while interactive refresh jobs are running)
                 has_manual_job = any(j.get("status") == "running" for j in self._agy_quota_jobs.values())
-                if cfg.get("auto_refresh_enabled") and not has_manual_job:
+                auto_st = await asyncio.to_thread(agy_plus.load_auto_switch_status, self.root)
+                in_none_avail = str((auto_st or {}).get("daemon_state") or "") == "none_available"
+                if in_none_avail and not has_manual_job and bool((cfg.get("auto_switch_policy") or {}).get("enabled", False)):
+                    reset_info = await asyncio.to_thread(agy_plus.compute_next_pool_reset_info, self.root)
+                    due_accts = list(reset_info.get("due_now_accounts") or [])
+                    last_rec_ref = int(getattr(self, "_last_agy_recovery_refresh_at", 0) or 0)
+                    if (due_accts and (now - last_rec_ref) >= 20) or ((now - last_rec_ref) >= 90):
+                        self._last_agy_recovery_refresh_at = now
+                        rec_targets = due_accts if due_accts else await asyncio.to_thread(
+                            agy_plus.select_smart_refresh_accounts,
+                            self.root,
+                            skip_fresh_unreset_zero=True,
+                        )
+                        if rec_targets:
+                            await asyncio.to_thread(
+                                pools.refresh_antigravity_quotas,
+                                self.root,
+                                accounts=rec_targets,
+                                concurrency=6,
+                                background=True,
+                            )
+                            self.invalidate_read_cache("pool:antigravity")
+                            self.invalidate_read_cache("overview")
+                elif cfg.get("auto_refresh_enabled") and not has_manual_job:
                     interval_sec = max(300, int(cfg.get("auto_refresh_minutes") or 30) * 60)
                     last_ref = int(cfg.get("last_auto_refresh_at") or 0)
                     if now - last_ref >= interval_sec:
@@ -1615,7 +1640,7 @@ class AiGroupChatUiApp:
                             pools.refresh_antigravity_quotas,
                             self.root,
                             scope=scope,
-                            concurrency=3,
+                            concurrency=6,
                             background=True,
                         )
                         self.invalidate_read_cache("pool:antigravity")
@@ -2058,13 +2083,14 @@ class AiGroupChatUiApp:
                     self.root,
                     exclude_accounts=excl,
                     override_policy=override_policy,
+                    skip_fresh_unreset_zero=str(reason or "").startswith("pool_recovery:"),
                 )
                 if cand_targets:
                     all_refresh_res = await asyncio.to_thread(
                         pools.refresh_antigravity_quotas,
                         self.root,
                         accounts=cand_targets,
-                        concurrency=16,
+                        concurrency=10,
                     )
                 self.invalidate_read_cache("pool:antigravity")
                 self.invalidate_read_cache("overview")
@@ -2121,8 +2147,51 @@ class AiGroupChatUiApp:
                 reject_stale=(not skip_full_refresh),
             )
             best = ranked.get("recommended")
+            if not best and not skip_full_refresh:
+                reset_pre = await asyncio.to_thread(
+                    agy_plus.compute_next_pool_reset_info,
+                    self.root,
+                    exclude_accounts=excl_list,
+                    override_policy=override_policy,
+                )
+                cand_probed_set = set(cand_targets or [])
+                stale_retry = [
+                    str(s.get("account") or "")
+                    for s in (ranked.get("skipped") or [])
+                    if isinstance(s, dict)
+                    and str(s.get("reason") or "").startswith("stale_quota:")
+                    and (not cand_probed_set or str(s.get("account") or "") in cand_probed_set)
+                ]
+                for due_nm in (reset_pre.get("due_now_accounts") or []):
+                    if due_nm and due_nm not in stale_retry and due_nm not in excl_list:
+                        stale_retry.append(due_nm)
+                if stale_retry:
+                    await asyncio.to_thread(
+                        pools.refresh_antigravity_quotas,
+                        self.root,
+                        accounts=stale_retry[:8],
+                        concurrency=4,
+                    )
+                    self.invalidate_read_cache("pool:antigravity")
+                    self.invalidate_read_cache("overview")
+                    ranked = await asyncio.to_thread(
+                        agy_plus.rank_smart_candidates,
+                        self.root,
+                        family=family,
+                        exclude_accounts=excl_list,
+                        override_policy=override_policy,
+                        reject_stale=True,
+                    )
+                    best = ranked.get("recommended")
+
             if not best:
                 none_reason = str(eval_res.get("reason") or reason)
+                next_reset = await asyncio.to_thread(
+                    agy_plus.compute_next_pool_reset_info,
+                    self.root,
+                    exclude_accounts=excl_list,
+                    override_policy=override_policy,
+                )
                 await asyncio.to_thread(
                     agy_plus.record_auto_switch_status,
                     self.root,
@@ -2133,6 +2202,8 @@ class AiGroupChatUiApp:
                         "active_email": active_email,
                         "last_action": "none_available",
                         "last_reason": none_reason,
+                        "next_reset_at": int(next_reset.get("next_reset_at") or 0),
+                        "next_reset_account": str(next_reset.get("next_reset_account") or ""),
                         **({"live_quotas": live_quotas} if live_quotas else {}),
                         "append_event": {
                             "action": "none_available",
@@ -2149,6 +2220,8 @@ class AiGroupChatUiApp:
                     "evaluation": eval_res,
                     "refreshed_active": bool(active_refresh_res),
                     "refreshed_all": bool(all_refresh_res),
+                    "next_reset": next_reset,
+                    "next_reset_at": int(next_reset.get("next_reset_at") or 0),
                     "smart_router": ranked,
                     "automation": cfg,
                 })
@@ -2266,6 +2339,34 @@ class AiGroupChatUiApp:
             max_quota_age_sec=(600.0 if do_refresh else 0.0),
         )
         best = ranked.get("recommended")
+        if do_refresh and not best and cand_targets:
+            sp_cand_set = set(cand_targets)
+            sp_stale_retry = [
+                str(s.get("account") or "")
+                for s in (ranked.get("skipped") or [])
+                if isinstance(s, dict)
+                and str(s.get("reason") or "").startswith("stale_quota:")
+                and str(s.get("account") or "") in sp_cand_set
+            ]
+            if sp_stale_retry:
+                await asyncio.to_thread(
+                    pools.refresh_antigravity_quotas,
+                    self.root,
+                    accounts=sp_stale_retry[:8],
+                    concurrency=4,
+                )
+                self.invalidate_read_cache("pool:antigravity")
+                self.invalidate_read_cache("overview")
+                ranked = await asyncio.to_thread(
+                    agy_plus.rank_smart_candidates,
+                    self.root,
+                    family=family,
+                    exclude_accounts=excl,
+                    override_policy=override_policy,
+                    reject_stale=True,
+                    max_quota_age_sec=600.0,
+                )
+                best = ranked.get("recommended")
         if apply_switch and best:
             target = str(body.get("target") or "client").strip()
             auto_resume_raw = body.get("auto_resume_interrupted")
@@ -2537,6 +2638,111 @@ class AiGroupChatUiApp:
         self.invalidate_read_cache("pool:")
         return web.json_response(res)
 
+    async def handle_seal_targets_list(self, request: web.Request) -> web.Response:
+        force = str(request.query.get("force") or "") in ("1", "true")
+        include_offline = str(request.query.get("include_offline", "1")) not in ("0", "false")
+        res = await asyncio.to_thread(seal_targets.list_seal_targets, self.root, force=force, include_offline=include_offline)
+        return web.json_response(res)
+
+    async def handle_x_seal_sessions_list(self, _request: web.Request) -> web.Response:
+        items = await asyncio.to_thread(x_pool.list_x_seal_sessions, self.root)
+        return web.json_response({"ok": True, "sessions": items})
+
+    async def handle_x_seal_session_start(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        acct = str(body.get("account") or "").strip()
+        target_kind = str(body.get("target_kind") or "host").strip().lower()
+        target_id = str(body.get("target_id") or ("leishen" if target_kind == "host" else "cloud:isolated")).strip()
+        auto_sleep_cloud = bool(body.get("auto_sleep_cloud", True))
+        inject_gmail = bool(body.get("inject_gmail", True))
+        res = await asyncio.to_thread(
+            x_pool.start_x_seal_session,
+            self.root,
+            acct,
+            target_kind=target_kind,
+            target_id=target_id,
+            auto_sleep_cloud=auto_sleep_cloud,
+            inject_gmail=inject_gmail,
+        )
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("pool:")
+        self.invalidate_read_cache("platform_plugins")
+        return web.json_response(res)
+
+    async def handle_x_seal_session_complete(self, request: web.Request) -> web.Response:
+        sid = request.match_info["session_id"]
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        auto_sleep_raw = body.get("auto_sleep_cloud")
+        auto_sleep = None if auto_sleep_raw is None else bool(auto_sleep_raw)
+        force_record = bool(body.get("force_record", False))
+        res = await asyncio.to_thread(
+            x_pool.complete_x_seal_session,
+            self.root,
+            sid,
+            auto_sleep_cloud=auto_sleep,
+            force_record=force_record,
+        )
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("pool:")
+        self.invalidate_read_cache("platform_plugins")
+        return web.json_response(res)
+
+    async def handle_x_seal_session_cancel(self, request: web.Request) -> web.Response:
+        sid = request.match_info["session_id"]
+        res = await asyncio.to_thread(x_pool.cancel_x_seal_session, self.root, sid)
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("pool:")
+        return web.json_response(res)
+
+    async def handle_x_seal_session_action(self, request: web.Request) -> web.Response:
+        sid = request.match_info["session_id"]
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        action = str(body.get("action") or "").strip()
+        res = await asyncio.to_thread(x_pool.x_seal_session_action, self.root, sid, action)
+        return web.json_response(res)
+
+    async def handle_x_import_sealed_gmails(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        emails = body.get("emails") if isinstance(body.get("emails"), list) else ([body["email"]] if body.get("email") else None)
+        res = await asyncio.to_thread(x_pool.import_sealed_gmails_to_x_pool, self.root, emails=emails, only_sealed=bool(body.get("only_sealed", True)))
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("pool:")
+        self.invalidate_read_cache("platform_plugins")
+        return web.json_response(res)
+
+    async def handle_x_discover_local(self, _request: web.Request) -> web.Response:
+        res = await asyncio.to_thread(x_pool.discover_local_x_profiles, self.root)
+        return web.json_response(res)
+
+    async def handle_x_import_local(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        sels = body.get("selections") if isinstance(body.get("selections"), list) else None
+        res = await asyncio.to_thread(x_pool.import_local_x_profile, self.root, selections=sels)
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("pool:")
+        self.invalidate_read_cache("platform_plugins")
+        return web.json_response(res)
+
+    async def handle_x_credentials_update(self, request: web.Request) -> web.Response:
+        acct = request.match_info["acct"]
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        res = await asyncio.to_thread(x_pool.update_x_account_credentials, self.root, acct, body)
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("pool:")
+        self.invalidate_read_cache("platform_plugins")
+        return web.json_response(res)
+
+    async def handle_x_export_session(self, request: web.Request) -> web.Response:
+        acct = request.match_info["acct"]
+        res = await asyncio.to_thread(x_pool.export_x_account_session, self.root, acct)
+        return web.json_response(res)
+
     async def handle_pool_account_add(self, request: web.Request) -> web.Response:
         pool = request.match_info["pool"]
         body = await request.json() if request.can_read_body else {}
@@ -2546,7 +2752,7 @@ class AiGroupChatUiApp:
             "totp_secret", "recovery_email", "recovery_sms", "imap_host", "imap_port",
             "api_key", "key", "base_url", "model", "session_token", "auth_json", "user",
             "membership_type",
-            "platform", "handle", "phone", "proxy_port", "proxy_node", "device_template", "custom_package", "social_package",
+            "platform", "handle", "phone", "proxy_port", "proxy_node", "device_template", "custom_package", "social_package", "source", "auth_token", "ct0", "seal_host_id",
         )
         extras = {k: body[k] for k in extra_keys if k in body and body[k] not in (None, "")}
         res = await asyncio.to_thread(
@@ -4025,6 +4231,94 @@ class AiGroupChatUiApp:
             )
         )
 
+    async def handle_gmail_seal_phone_start(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        res = await asyncio.to_thread(
+            email_dir.start_gmail_phone_seal,
+            self.root,
+            str(body.get("email") or ""),
+            target_id=str(body.get("target_id") or "cloud:minimal"),
+            auto_sleep_cloud=bool(body.get("auto_sleep_cloud", True)),
+        )
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("emails:")
+        return web.json_response(res)
+
+    async def handle_gmail_seal_phone_complete(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        res = await asyncio.to_thread(
+            email_dir.complete_gmail_phone_seal,
+            self.root,
+            str(body.get("email") or ""),
+            target_id=str(body.get("target_id") or "cloud:minimal"),
+            slot_id=str(body.get("slot_id") or ""),
+            auto_sleep_cloud=bool(body.get("auto_sleep_cloud", True)),
+            phone_label=str(body.get("phone_label") or ""),
+            job_id=str(body.get("job_id") or ""),
+        )
+        self.invalidate_read_cache("overview")
+        self.invalidate_read_cache("emails:")
+        return web.json_response(res)
+
+    async def handle_gmail_seal_phone_jobs_list(self, request: web.Request) -> web.Response:
+        import mobile_gms_sealer as _gms
+        jobs = await asyncio.to_thread(_gms.list_gms_phone_seal_jobs)
+        return web.json_response({"ok": True, "jobs": jobs})
+
+    async def handle_gmail_seal_phone_job_status(self, request: web.Request) -> web.Response:
+        import mobile_gms_sealer as _gms
+        job_id = str(request.match_info.get("job_id") or "")
+        try:
+            res = await asyncio.to_thread(_gms.get_gms_phone_seal_job, job_id)
+            if res.get("job", {}).get("status") == "done":
+                self.invalidate_read_cache("overview")
+                self.invalidate_read_cache("emails:")
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+
+    async def handle_gmail_seal_phone_job_action(self, request: web.Request) -> web.Response:
+        import mobile_gms_sealer as _gms
+        job_id = str(request.match_info.get("job_id") or "")
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        act = str(body.get("action") or "").strip()
+        try:
+            res = await asyncio.to_thread(_gms.gms_phone_seal_job_action, self.root, job_id, act, payload=body)
+            if act in ("complete_now", "sleep_now"):
+                self.invalidate_read_cache("overview")
+                self.invalidate_read_cache("emails:")
+            return web.json_response(res)
+        except KeyError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=404)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
+    async def handle_gmail_seal_phone_job_cancel(self, request: web.Request) -> web.Response:
+        import mobile_gms_sealer as _gms
+        job_id = str(request.match_info.get("job_id") or "")
+        res = await asyncio.to_thread(_gms.cancel_gms_phone_seal_job, self.root, job_id)
+        return web.json_response(res)
+
+    async def handle_gmail_wake_phone(self, request: web.Request) -> web.Response:
+        import mobile_gms_sealer as _gms
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        try:
+            res = await asyncio.to_thread(
+                _gms.wake_gms_phone_for_verification,
+                self.root,
+                str(body.get("email") or ""),
+                target_id=str(body.get("target_id") or "cloud:isolated"),
+            )
+            self.invalidate_read_cache("overview")
+            self.invalidate_read_cache("emails:")
+            return web.json_response(res)
+        except (ValueError, KeyError) as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+
     async def handle_gmail_seal_and_sync(self, request: web.Request) -> web.Response:
         body = (await request.json()) if request.can_read_body else {}
         body = body if isinstance(body, dict) else {}
@@ -5121,6 +5415,74 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         except Exception as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=500)
 
+    async def handle_remote_desktop_phone_qr(self, request: web.Request) -> web.Response:
+        import phone_qr_scanner as _qr  # type: ignore
+
+        target = ""
+        mode = "auto"
+        qr_payload = ""
+        filename = "qr.png"
+        image_bytes = b""
+
+        ctype = str(request.content_type or "").lower()
+        if ctype.startswith("multipart/"):
+            reader = await request.multipart()
+            while True:
+                part = await reader.next()
+                if part is None:
+                    break
+                name = str(part.name or "").strip()
+                if name == "file":
+                    filename = str(part.filename or filename)
+                    chunks: list[bytes] = []
+                    total = 0
+                    while True:
+                        ch = await part.read_chunk(65536)
+                        if not ch:
+                            break
+                        total += len(ch)
+                        if total > _qr.MAX_QR_IMAGE_BYTES:
+                            return web.json_response({"ok": False, "error": "图片过大（最大支持 12 MB）"}, status=413)
+                        chunks.append(ch)
+                    image_bytes = b"".join(chunks)
+                elif name == "target":
+                    target = (await part.text()).strip()
+                elif name == "mode":
+                    mode = (await part.text()).strip() or "auto"
+                elif name == "qr_payload":
+                    qr_payload = (await part.text()).strip()
+        else:
+            body = await request.json() if request.can_read_body else {}
+            body = body if isinstance(body, dict) else {}
+            target = str(body.get("target") or "").strip()
+            mode = str(body.get("mode") or "auto").strip()
+            qr_payload = str(body.get("qr_payload") or "").strip()
+            filename = str(body.get("filename") or filename)
+            raw_b64 = str(body.get("image_base64") or body.get("image_data_url") or "")
+            if raw_b64:
+                try:
+                    image_bytes = _qr._strip_data_url(raw_b64)
+                except Exception:
+                    return web.json_response({"ok": False, "error": "二维码图片 Base64 数据无效"}, status=400)
+
+        if not target:
+            return web.json_response({"ok": False, "error": "缺少目标手机 target"}, status=400)
+        try:
+            res = await asyncio.to_thread(
+                _qr.handle_phone_qr_request,
+                self.root,
+                target=target,
+                image_bytes=image_bytes,
+                filename=filename,
+                mode=mode,
+                qr_payload=qr_payload,
+            )
+            return web.json_response(res)
+        except ValueError as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=400)
+        except Exception as exc:
+            return web.json_response({"ok": False, "error": str(exc)}, status=500)
+
     async def handle_remote_desktop_input(self, request: web.Request) -> web.Response:
         body = await request.json() if request.can_read_body else {}
         body = body if isinstance(body, dict) else {}
@@ -5138,6 +5500,32 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
             raise
         login_flow.touch_flows_for_target(target)
         return web.json_response(res_inp)
+
+    async def handle_remote_desktop_freefall_get(self, request: web.Request) -> web.Response:
+        target = str(request.query.get("target") or "").strip()
+        job_id = str(request.query.get("job_id") or "").strip()
+        res = await asyncio.to_thread(pools.get_remote_desktop_freefall_status, target=target, job_id=job_id)
+        status_code = 404 if (job_id and not res.get("ok")) else 200
+        return web.json_response(res, status=status_code)
+
+    async def handle_remote_desktop_freefall_post(self, request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        target = str(body.get("target") or "recovery").strip()
+        try:
+            res = await asyncio.to_thread(pools.run_remote_desktop_freefall, self.root, target, body)
+        except (ValueError, RuntimeError) as exc:
+            err_s = str(exc)
+            if target.lower().startswith("vdesk:") or "令牌不匹配" in err_s or "虚拟桌面会话已结束" in err_s:
+                return web.json_response(
+                    {"ok": False, "target": target, "lease_expired": True, "error": err_s},
+                    status=409,
+                )
+            return web.json_response({"ok": False, "target": target, "error": err_s}, status=400)
+        except Exception as exc:
+            return web.json_response({"ok": False, "target": target, "error": str(exc)}, status=500)
+        login_flow.touch_flows_for_target(target)
+        return web.json_response(res)
 
     async def handle_remote_desktop_ws(self, request: web.Request) -> web.WebSocketResponse:
         ws = web.WebSocketResponse(heartbeat=20.0, max_msg_size=4 * 1024 * 1024)
@@ -5324,6 +5712,7 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
                     continue
                 try:
                     await self._run_stream_input(pools.dispatch_remote_input, self.root, ev_tgt, ev)
+                    wake_evt.set()
                 except Exception:
                     pass
 
@@ -5587,6 +5976,10 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         except ValueError as exc:
             return web.json_response({"ok": False, "error": str(exc)}, status=400)
 
+    async def handle_pool_import_sealed_gmails_active(self, request: web.Request) -> web.Response:
+        pool = str(request.match_info.get("pool") or "").strip()
+        return web.json_response(await asyncio.to_thread(pools.list_active_import_sealed_gmails_jobs, pool))
+
     async def handle_pool_import_sealed_gmails_status(self, request: web.Request) -> web.Response:
         job_id = request.match_info["job_id"]
         try:
@@ -5827,6 +6220,9 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_post("/api/pools/remote-desktop/start-display", self.handle_remote_desktop_start_display)
         app.router.add_get("/api/pools/remote-desktop/snapshot", self.handle_remote_desktop_snapshot)
         app.router.add_post("/api/pools/remote-desktop/input", self.handle_remote_desktop_input)
+        app.router.add_post("/api/pools/remote-desktop/phone-qr", self.handle_remote_desktop_phone_qr)
+        app.router.add_get("/api/pools/remote-desktop/freefall", self.handle_remote_desktop_freefall_get)
+        app.router.add_post("/api/pools/remote-desktop/freefall", self.handle_remote_desktop_freefall_post)
         app.router.add_get("/api/pools/remote-desktop/ws", self.handle_remote_desktop_ws)
         app.router.add_get("/api/pools/remote-desktop/sessions", self.handle_remote_desktop_sessions)
         app.router.add_post("/api/pools/remote-desktop/sessions/{session_id}/action", self.handle_remote_desktop_session_action)
@@ -5840,6 +6236,7 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_post("/api/pools/chatgpt-web/sync-from-emails", self.handle_chatgpt_web_sync_from_emails)
         app.router.add_post("/api/pools/{pool}/sync-from-emails", self.handle_pool_sync_from_emails)
         app.router.add_post("/api/pools/{pool}/import-sealed-gmails", self.handle_pool_import_sealed_gmails_start)
+        app.router.add_get("/api/pools/{pool}/import-sealed-gmails/active", self.handle_pool_import_sealed_gmails_active)
         app.router.add_get("/api/pools/{pool}/import-sealed-gmails/{job_id}", self.handle_pool_import_sealed_gmails_status)
         app.router.add_post("/api/pools/{pool}/import-sealed-gmails/{job_id}/cancel", self.handle_pool_import_sealed_gmails_cancel)
         app.router.add_post("/api/pools/{pool}/import-sealed-gmails/{job_id}/handoff-action", self.handle_pool_import_sealed_gmails_handoff_action)
@@ -5856,6 +6253,17 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_post("/api/pools/social-mobile/account/{acct}/credentials-update", self.handle_social_mobile_credentials_update)
         app.router.add_post("/api/pools/social-mobile/import-sealed-gmails", self.handle_social_mobile_import_sealed_gmails)
         app.router.add_post("/api/pools/social-mobile/account/{acct}/inject-gmail", self.handle_social_mobile_inject_gmail)
+        app.router.add_get("/api/seal-targets", self.handle_seal_targets_list)
+        app.router.add_get("/api/pools/x/seal-sessions", self.handle_x_seal_sessions_list)
+        app.router.add_post("/api/pools/x/seal-session/start", self.handle_x_seal_session_start)
+        app.router.add_post("/api/pools/x/seal-session/{session_id}/complete", self.handle_x_seal_session_complete)
+        app.router.add_post("/api/pools/x/seal-session/{session_id}/cancel", self.handle_x_seal_session_cancel)
+        app.router.add_post("/api/pools/x/seal-session/{session_id}/action", self.handle_x_seal_session_action)
+        app.router.add_post("/api/pools/x/import-sealed-gmails", self.handle_x_import_sealed_gmails)
+        app.router.add_get("/api/pools/x/discover-local", self.handle_x_discover_local)
+        app.router.add_post("/api/pools/x/import-local", self.handle_x_import_local)
+        app.router.add_post("/api/pools/x/account/{acct}/credentials-update", self.handle_x_credentials_update)
+        app.router.add_post("/api/pools/x/account/{acct}/export-session", self.handle_x_export_session)
         app.router.add_get("/api/pools/{pool}", self.handle_pool_detail)
         app.router.add_post("/api/pools/{pool}/accounts/bulk-delete", self.handle_pool_accounts_bulk_delete)
         app.router.add_post("/api/pools/{pool}/account/{acct}/action", self.handle_pool_account_action)
@@ -5941,6 +6349,13 @@ Write-Host "[wb-companion] Local companion :8046 started! Return to browser and 
         app.router.add_post("/api/emails/gmail/import-session", self.handle_gmail_import_session)
         app.router.add_post("/api/emails/gmail/batch-import", self.handle_gmail_batch_import)
         app.router.add_post("/api/emails/gmail/seal-and-sync", self.handle_gmail_seal_and_sync)
+        app.router.add_post("/api/emails/gmail/seal-phone/start", self.handle_gmail_seal_phone_start)
+        app.router.add_post("/api/emails/gmail/seal-phone/complete", self.handle_gmail_seal_phone_complete)
+        app.router.add_get("/api/emails/gmail/seal-phone/jobs", self.handle_gmail_seal_phone_jobs_list)
+        app.router.add_get("/api/emails/gmail/seal-phone/job/{job_id}", self.handle_gmail_seal_phone_job_status)
+        app.router.add_post("/api/emails/gmail/seal-phone/job/{job_id}/action", self.handle_gmail_seal_phone_job_action)
+        app.router.add_post("/api/emails/gmail/seal-phone/job/{job_id}/cancel", self.handle_gmail_seal_phone_job_cancel)
+        app.router.add_post("/api/emails/gmail/wake-phone", self.handle_gmail_wake_phone)
         app.router.add_post("/api/emails/gmail/seal-job", self.handle_gmail_seal_job_start)
         app.router.add_get("/api/emails/gmail/seal-job/{job_id}", self.handle_gmail_seal_job_status)
         app.router.add_post("/api/emails/gmail/seal-job/{job_id}/cancel", self.handle_gmail_seal_job_cancel)

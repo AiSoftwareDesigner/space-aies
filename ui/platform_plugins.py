@@ -51,6 +51,7 @@ PLATFORM_PLUGIN_ORDER: tuple[str, ...] = (
     "google-web",
     "google-media",
     "social-mobile",
+    "x",
     "aistudio",
     "onemin",
     "apinex",
@@ -71,6 +72,7 @@ CORE_BUILTIN_IDS: tuple[str, ...] = (
     "google-web",
     "google-media",
     "social-mobile",
+    "x",
 )
 
 FREE_PLUGIN_IDS: tuple[str, ...] = (
@@ -197,6 +199,16 @@ DEFAULT_MANIFESTS: dict[str, dict[str, Any]] = {
         "description": "Redroid 隔离容器手机矩阵，支持多社媒账号固化、休眠与 scrcpy 投屏",
         "version": "1.6.0",
         "permissions": ["pool.accounts", "container.mobile", "scrcpy.view"],
+        "gateway_integrated": False,
+        "recommended": True,
+    },
+    "x": {
+        "name": "X (Twitter)",
+        "short_label": "X (Twitter)",
+        "category": "media",
+        "description": "X (Twitter) 账号池插件，支持双目标固化（主机 Chrome + 云手机/个人真机）、同号同代理防风控与当前页内嵌远程登录",
+        "version": "1.0.0",
+        "permissions": ["pool.accounts", "sso.delegate", "browser.bridge", "device.phone", "session.snapshot"],
         "gateway_integrated": False,
         "recommended": True,
     },

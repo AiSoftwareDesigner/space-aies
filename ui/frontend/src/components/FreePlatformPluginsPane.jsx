@@ -2,7 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle, Check, ChevronDown, ChevronRight, ChevronUp, Coins, Cpu, Download, ExternalLink,
   Globe, KeyRound, Layers, Monitor, Play, Plug, Power, RefreshCw, Search,
-  ShieldCheck, UserPlus,
+  ShieldCheck, Smartphone, UserPlus,
 } from 'lucide-react';
 import { apiFetch } from '../api';
 import { ActionBtn, DrawerModal, StatusBadge } from './UiPrimitives';
@@ -43,6 +43,8 @@ const PLATFORM_LOGO_ALT = {
   zemith: 'Zemith',
   parallax: 'Parallax',
   overchat: 'Overchat',
+  'social-mobile': '社交媒体手机池',
+  x: 'X (Twitter)',
 };
 
 const LOGO_SIZE_CLASS = {
@@ -54,6 +56,30 @@ const LOGO_SIZE_CLASS = {
 };
 
 export function PlatformLogo({ id, size = 'sm', className = '' }) {
+  if (id === 'x') {
+    const svgCls = size === 'lg' ? 'h-6 w-6' : size === 'sm' || size === 'xs' ? 'h-3.5 w-3.5' : 'h-5 w-5';
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center bg-black text-white ring-1 ring-slate-600/70 ${LOGO_SIZE_CLASS[size] || LOGO_SIZE_CLASS.sm} ${className}`}
+        aria-label="X (Twitter)"
+      >
+        <svg viewBox="0 0 24 24" className={svgCls} fill="currentColor" aria-hidden="true">
+          <path d="M18.244 2.25h3.308l-7.227 8.26 8.502 11.24H16.17l-5.214-6.817L4.99 21.75H1.68l7.73-8.835L1.254 2.25H8.08l4.713 6.231zm-1.161 17.52h1.833L7.084 4.126H5.117z" />
+        </svg>
+      </span>
+    );
+  }
+  if (id === 'social-mobile') {
+    const svgCls = size === 'lg' ? 'h-6 w-6' : size === 'sm' || size === 'xs' ? 'h-3.5 w-3.5' : 'h-5 w-5';
+    return (
+      <span
+        className={`inline-flex shrink-0 items-center justify-center bg-gradient-to-br from-emerald-500/25 to-cyan-500/25 text-emerald-300 ring-1 ring-emerald-500/45 ${LOGO_SIZE_CLASS[size] || LOGO_SIZE_CLASS.sm} ${className}`}
+        aria-label="社交媒体手机池"
+      >
+        <Smartphone className={svgCls} />
+      </span>
+    );
+  }
   const src = PLATFORM_LOGO_SRC[id];
   if (!src) {
     const fallbackCls = size === 'lg' ? 'h-6 w-6' : size === 'sm' || size === 'xs' ? 'h-3.5 w-3.5' : 'h-5 w-5';
@@ -327,7 +353,7 @@ export default function FreePlatformPluginsPane({
         });
       }
       if (notify) {
-        notify(`已启动 ${plugin.name} (${email}) 自动登录，跳转 :98 查看进度`, 'success');
+        notify(`已启动 ${plugin.name} (${email}) 自动登录，已在当前页打开 :98 远程桌面查看进度`, 'success');
       }
     } catch (err) {
       if (notify) notify(`启动自动登录失败: ${err.message}`, 'error');

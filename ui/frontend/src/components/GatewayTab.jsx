@@ -259,11 +259,16 @@ export default function GatewayTab({ onNavigate, notify }) {
   const [loading, setLoading] = useState(false);
   const [routeBusy, setRouteBusy] = useState(false);
   const [openMenus, setOpenMenus] = useState({
+    sharedModels: false,
     routes: false,
     rules: false,
     clients: false,
     accounts: false,
   });
+  const [sharedPoolKey, setSharedPoolKey] = useState('antigravity');
+  const [sharedCatalogMap, setSharedCatalogMap] = useState({});
+  const [sharedCatalogBusy, setSharedCatalogBusy] = useState('');
+  const [sharedCatalogFilter, setSharedCatalogFilter] = useState('all');
 
   const [poolFilter, setPoolFilter] = useState('all');
   const [tierFilter, setTierFilter] = useState('all');
@@ -299,8 +304,82 @@ export default function GatewayTab({ onNavigate, notify }) {
   const [syncIncludeDisabled, setSyncIncludeDisabled] = useState(false);
   const [lastSelectiveSync, setLastSelectiveSync] = useState(null);
 
+  const SHARED_MODEL_POOLS = [
+    { id: 'antigravity', label: 'Antigravity (agy)' },
+    { id: 'workbuddy', label: 'WorkBuddy (:8046)' },
+    { id: 'chatgpt', label: 'Codex / ChatGPT (:8047)' },
+    { id: 'gemini-web', label: 'Gemini Web' },
+    { id: 'chatgpt-web', label: 'ChatGPT Web' },
+    { id: 'deepseek-web', label: 'DeepSeek Web' },
+    { id: 'google-web', label: 'Google AI Mode' },
+    { id: 'aistudio', label: 'AI Studio' },
+    { id: 'apinex', label: 'APInex' },
+  ];
+
+  async function loadSharedPoolCatalog(poolId, forceProbe = false) {
+    setSharedCatalogBusy(forceProbe ? `probe:${poolId}` : `load:${poolId}`);
+    try {
+      if (forceProbe) {
+        const probeRes = await apiFetch(`/api/pools/${encodeURIComponent(poolId)}/models/probe`, {
+          method: 'POST',
+          body: '{}',
+        });
+        setSharedCatalogMap((prev) => ({
+          ...prev,
+          [poolId]: {
+            models: probeRes?.models || probeRes?.shared_models?.models || [],
+            probed_at: probeRes?.probed_at || Date.now() / 1000,
+            account_used: probeRes?.account_used || '',
+            source: probeRes?.source || '',
+            gateway_targets: probeRes?.gateway_targets || [],
+            added_models: probeRes?.added_models || [],
+            sync_notes: probeRes?.sync_notes || [],
+            warning: probeRes?.warning || '',
+          },
+        }));
+        notify?.(`已完成 ${poolId} 上游模型探测`, 'success');
+      } else {
+        const det = await apiFetch(`/api/pools/${encodeURIComponent(poolId)}`);
+        const sm = det?.extra?.shared_models;
+        const wbModels = det?.extra?.gateway_8046?.models;
+        const cxModels = det?.extra?.gateway_8047?.models;
+        const models = Array.isArray(sm?.models)
+          ? sm.models
+          : Array.isArray(wbModels)
+            ? wbModels
+            : Array.isArray(cxModels)
+              ? cxModels
+              : [];
+        setSharedCatalogMap((prev) => ({
+          ...prev,
+          [poolId]: {
+            models,
+            probed_at: sm?.probed_at || 0,
+            account_used: sm?.account_used || '',
+            source: sm?.source || (wbModels ? ':8046 gateway' : cxModels ? ':8047 gateway' : ''),
+            gateway_targets: sm?.gateway_targets || [],
+            added_models: sm?.added_models || [],
+            sync_notes: sm?.sync_notes || [],
+            warning: sm?.warning || '',
+            gw_meta: det?.extra?.gateway_8046 || det?.extra?.gateway_8047 || null,
+          },
+        }));
+      }
+    } catch (err) {
+      notify?.(`读取 ${poolId} 共享模型目录失败: ${err.message}`, 'error');
+    } finally {
+      setSharedCatalogBusy('');
+    }
+  }
+
   function toggleMenu(key) {
-    setOpenMenus((prev) => ({ ...prev, [key]: !prev[key] }));
+    setOpenMenus((prev) => {
+      const nextOpen = !prev[key];
+      if (key === 'sharedModels' && nextOpen && !sharedCatalogMap[sharedPoolKey]) {
+        loadSharedPoolCatalog(sharedPoolKey, false);
+      }
+      return { ...prev, [key]: nextOpen };
+    });
   }
 
   async function refreshQuotas(targetPool = 'all') {
@@ -835,7 +914,7 @@ export default function GatewayTab({ onNavigate, notify }) {
             <div className="flex flex-wrap items-center gap-2">
               <Globe className="h-4 w-4 text-cyan-400" />
               <h2 className="text-base font-semibold text-slate-100">AI 网关 · 统一反代入口 (:{data?.unified_port || 8046})</h2>
-              <StatusBadge status={wbPool.online ? 'active' : 'offline'} label={wbPool.online ? '统一入口在线' : '离线'} />
+              <StatusBadge status={!data && loading ? 'limited' : (wbPool.online ? 'active' : 'offline')} label={!data && loading ? '检测中...' : (wbPool.online ? '统一入口在线' : '离线')} />
             </div>
             <p className="mt-1 text-xs text-slate-400">
               对外暴露 1 个统一端口与 Key；可在下方「模型路由映射表」内自由编辑、改名、新增或批量重映射左右两侧路由关系并实时热生效。
@@ -843,7 +922,7 @@ export default function GatewayTab({ onNavigate, notify }) {
           </div>
           <div className="flex flex-wrap items-center gap-2">
             <span className="rounded-lg border border-cyan-500/35 bg-cyan-500/10 px-2.5 py-1 text-xs font-mono text-cyan-200 tabular-nums">
-              网关模型：可用 {enabledGatewayTotal} 个 · 总路由 {allGatewayTotal} 个
+              {!data && loading ? '正在加载网关路由...' : `网关模型：可用 ${enabledGatewayTotal} 个 · 总路由 ${allGatewayTotal} 个`}
             </span>
             <ActionBtn
               variant="primary"
@@ -910,7 +989,7 @@ export default function GatewayTab({ onNavigate, notify }) {
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-emerald-500/15 border border-emerald-500/35 px-2 py-0.5 font-mono text-[11px] text-emerald-300">workbuddy_*</span>
               <span className="text-sm font-semibold text-slate-100">WorkBuddy 主池 (:{data?.unified_port || 8046})</span>
-              <StatusBadge status={wbPool.online ? 'active' : 'offline'} label={wbPool.online ? `在线 ${wbPool.available ?? 0}/${wbPool.total ?? 0}` : '离线'} />
+              <StatusBadge status={!data && loading ? 'limited' : (wbPool.online ? 'active' : 'offline')} label={!data && loading ? '检测中...' : (wbPool.online ? `在线 ${wbPool.available ?? 0}/${wbPool.total ?? 0}` : '离线')} />
             </div>
             <p className="text-xs text-slate-400 tabular-nums">
               路由模型 {wbRouteCount} 条 · 默认 <code className="font-mono text-slate-200">{wbPool.default_model || '-'}</code> · 累计路由 {wbUsageSummary.total_calls ?? 0} 次
@@ -926,7 +1005,7 @@ export default function GatewayTab({ onNavigate, notify }) {
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded bg-cyan-500/15 border border-cyan-500/35 px-2 py-0.5 font-mono text-[11px] text-cyan-300">codex_*</span>
               <span className="text-sm font-semibold text-slate-100">Codex (ChatGPT) 独立池 (:{data?.codex_port || 8047})</span>
-              <StatusBadge status={cxPool.online ? 'active' : 'offline'} label={cxPool.online ? `在线 ${cxPool.available ?? 0}/${cxPool.total ?? 0}` : '离线'} />
+              <StatusBadge status={!data && loading ? 'limited' : (cxPool.online ? 'active' : 'offline')} label={!data && loading ? '检测中...' : (cxPool.online ? `在线 ${cxPool.available ?? 0}/${cxPool.total ?? 0}` : '离线')} />
             </div>
             <p className="text-xs text-slate-400 tabular-nums">
               路由模型 {cxRouteCount} 条 · 默认 <code className="font-mono text-slate-200">{cxPool.default_model || 'gpt-6-luna'}</code>
@@ -941,6 +1020,144 @@ export default function GatewayTab({ onNavigate, notify }) {
 
       {/* 3. Default-Collapsed Menus */}
       <div className="space-y-2.5">
+        {/* Menu 0: Unified Shared Models Catalog & Upstream Probing (migrated from Account Pools!) */}
+        <CollapsibleMenu
+          open={openMenus.sharedModels}
+          onToggle={() => toggleMenu('sharedModels')}
+          icon={Sparkles}
+          iconCls="text-emerald-400"
+          title="各平台共享模型目录 & 上游实时探测"
+          subtitle="（已从账号池中心彻底迁入网关统一管理）"
+          badges={[
+            { text: `${SHARED_MODEL_POOLS.length} 个平台`, cls: 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200' },
+            sharedCatalogMap[sharedPoolKey]?.models?.length
+              ? { text: `${sharedPoolKey}: ${sharedCatalogMap[sharedPoolKey].models.length} 模型`, cls: 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200' }
+              : null,
+          ]}
+        >
+          <div className="space-y-3 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {SHARED_MODEL_POOLS.map((sp) => (
+                  <button
+                    key={sp.id}
+                    type="button"
+                    onClick={() => {
+                      setSharedPoolKey(sp.id);
+                      if (!sharedCatalogMap[sp.id]) loadSharedPoolCatalog(sp.id, false);
+                    }}
+                    className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                      sharedPoolKey === sp.id
+                        ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-100'
+                        : 'border-slate-800 bg-[#0d1424] text-slate-400 hover:border-slate-600 hover:text-slate-200'
+                    }`}
+                  >
+                    {sp.label}
+                  </button>
+                ))}
+              </div>
+              <div className="flex items-center gap-2">
+                <ActionBtn
+                  size="xs"
+                  variant="primary"
+                  loading={sharedCatalogBusy === `probe:${sharedPoolKey}`}
+                  onClick={() => loadSharedPoolCatalog(sharedPoolKey, true)}
+                >
+                  <Sparkles className="h-3 w-3" /> 实时探测上游
+                </ActionBtn>
+                <ActionBtn
+                  size="xs"
+                  loading={sharedCatalogBusy === `load:${sharedPoolKey}`}
+                  onClick={() => loadSharedPoolCatalog(sharedPoolKey, false)}
+                >
+                  <RefreshCw className="h-3 w-3" /> 刷新
+                </ActionBtn>
+              </div>
+            </div>
+
+            {(() => {
+              const cat = sharedCatalogMap[sharedPoolKey];
+              const list = Array.isArray(cat?.models) ? cat.models : [];
+              const addedSet = new Set(Array.isArray(cat?.added_models) ? cat.added_models : []);
+              const isFreeModel = (m) => m.is_free === true || m.access_tier === 'free_0cr' || m.access_tier === 'free_zero_rate' || String(m.description || '').includes('免费') || String(m.description || '').includes('0积分');
+              const freeCnt = list.filter(isFreeModel).length;
+              const shown = sharedCatalogFilter === 'free'
+                ? list.filter(isFreeModel)
+                : sharedCatalogFilter === 'new'
+                  ? list.filter((m) => addedSet.has(m.id))
+                  : list;
+
+              if (sharedCatalogBusy === `load:${sharedPoolKey}` && !cat) {
+                return <div className="rounded-lg border border-slate-800 bg-[#090d16] p-4 text-center text-slate-400">正在加载 {sharedPoolKey} 共享模型目录...</div>;
+              }
+              return (
+                <div className="space-y-2.5 rounded-lg border border-slate-800 bg-[#090d16] p-3">
+                  <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span>收录 <strong className="text-slate-100">{list.length}</strong> 个模型 · 免费/直通 <strong className="text-emerald-300">{freeCnt}</strong></span>
+                      {cat?.probed_at > 0 && <span>· 最近探测 {fmtTs(cat.probed_at)}</span>}
+                      {cat?.account_used && <span>· 通道 <code className="font-mono text-cyan-300">{cat.account_used}</code></span>}
+                      {Array.isArray(cat?.gateway_targets) && cat.gateway_targets.slice(0, 2).map((gt) => (
+                        <span key={gt} className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-200">
+                          已同步 {gt}
+                        </span>
+                      ))}
+                    </div>
+                    <div className="flex items-center gap-1">
+                      {[
+                        { id: 'all', label: `全部 (${list.length})` },
+                        { id: 'free', label: `免费可用 (${freeCnt})` },
+                        { id: 'new', label: `新发现 (${addedSet.size})` },
+                      ].map((f) => (
+                        <button
+                          key={f.id}
+                          type="button"
+                          onClick={() => setSharedCatalogFilter(f.id)}
+                          className={`rounded border px-2 py-0.5 text-[10px] transition ${
+                            sharedCatalogFilter === f.id
+                              ? 'border-cyan-400 bg-cyan-500/20 text-cyan-100'
+                              : 'border-slate-700 bg-slate-900 text-slate-400 hover:text-slate-200'
+                          }`}
+                        >
+                          {f.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {cat?.gw_meta && (
+                    <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-slate-800/80 pt-2 text-[10.5px] text-slate-400 font-mono">
+                      <span>default: <span className="text-slate-200">{cat.gw_meta.default_model || '-'}</span></span>
+                      {cat.gw_meta.worker_mode && <span>mode: {cat.gw_meta.worker_mode}</span>}
+                      {cat.gw_meta.tunnel_url && <span className="text-emerald-300">tunnel: {cat.gw_meta.tunnel_url}</span>}
+                    </div>
+                  )}
+                  <div className="flex flex-wrap gap-1.5 pt-1">
+                    {shown.length > 0 ? shown.map((m) => {
+                      const mid = m.id || m.upstream_model || '';
+                      const isNew = addedSet.has(mid);
+                      return (
+                        <span
+                          key={mid}
+                          title={m.description || mid}
+                          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-mono text-[11px] ${
+                            isFreeModel(m)
+                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-200'
+                              : 'border-slate-700 bg-slate-900/90 text-slate-200'
+                          } ${isNew ? 'ring-1 ring-emerald-400' : ''}`}
+                        >
+                          {isNew ? '🆕 ' : ''}{mid}
+                        </span>
+                      );
+                    }) : (
+                      <span className="text-[11px] text-slate-500">当前筛选暂无模型，点击右上角「实时探测上游」刷新最新目录。</span>
+                    )}
+                  </div>
+                </div>
+              );
+            })()}
+          </div>
+        </CollapsibleMenu>
+
         {/* Menu 1: Editable & Batch-Editable Model Routing Mapping Table */}
         <CollapsibleMenu
           open={openMenus.routes}

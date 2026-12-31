@@ -34,7 +34,13 @@ import urllib.request
 from pathlib import Path
 from typing import Any
 
-ENGINE_VERSION = "1.0.0"
+_ENGINE_DIR = str(Path(__file__).resolve().parent)
+if _ENGINE_DIR not in sys.path:
+    sys.path.insert(0, _ENGINE_DIR)
+
+import freefall_desktop_bridge as ffb
+
+ENGINE_VERSION = "1.1.0"
 DEFAULT_DAEMON_PORT = int(os.environ.get("AGUI_BOT_DESKTOP_PORT", "8049"))
 REVERSE_TUNNEL_PORT = int(os.environ.get("AGUI_THINKBOOK_DESKTOP_TUNNEL_PORT", "18049"))
 THINKBOOK_TAILSCALE_IP = os.environ.get("AGUI_THINKBOOK_TS_IP", "100.64.0.11")
@@ -1314,10 +1320,14 @@ class LocalBotDesktopManager:
                                 os.environ["XAUTHORITY"] = old_xa
                             else:
                                 os.environ.pop("XAUTHORITY", None)
-                    xtest.fake_input(d, X.MotionNotify, 0, X.CurrentTime, X.NONE, int(x), int(y))
+                    ix, iy = int(x), int(y)
+                    xtest.fake_input(d, X.MotionNotify, 0, X.CurrentTime, X.NONE, ix, iy)
+                    with contextlib.suppress(Exception):
+                        d.screen().root.warp_pointer(ix, iy)
                     if ev_type == "mousemove":
                         d.sync()
                         return True
+                    d.flush()
                     if ev_type == "wheel":
                         wbtn = 5 if delta_y > 0 else 4
                         for _ in range(3):
@@ -1424,6 +1434,8 @@ class LocalBotDesktopManager:
                     f"{width}x{height}x24",
                     "-nolisten",
                     "tcp",
+                    "+extension",
+                    "COMPOSITE",
                     "+extension",
                     "RANDR",
                 ],
@@ -1965,10 +1977,73 @@ class LocalBotDesktopManager:
                 return self.ensure_bot_desktop(b, workspace=ws, url=url, mode="isolated", launch_kind="ide")
             if act in ("open_terminal", "launch_terminal"):
                 return self.ensure_bot_desktop(b, workspace=ws, url=url, mode="isolated", launch_kind="terminal")
+            if act in ("freefall_run", "freefall", "freefall_auto", "skydive"):
+                return self.run_freefall(b, body)
+            if act == "freefall_status":
+                jid = str(body.get("job_id") or "").strip()
+                if jid:
+                    job = ffb.get_freefall_job(jid)
+                    return {"ok": job is not None, "job": job, "error": "" if job else f"Unknown job_id {jid}"}
+                return {"ok": True, "brain": ffb.brain_reachable(), "jobs": ffb.list_freefall_jobs(limit=15)}
             raise ValueError(f"Unsupported bot desktop action: {action}")
         finally:
             self.invalidate_catalog_cache()
             _invalidate_fleet_cache()
+
+    def run_freefall(self, bot_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        body = payload or {}
+        b = normalize_bot_id(bot_id)
+        desk_mode = str(body.get("mode") or "auto")
+        ff_mode = str(body.get("freefall_mode") or "drive").strip().lower()
+        if ff_mode not in ("dry-run", "guide", "drive"):
+            ff_mode = "drive"
+        prompt = str(body.get("prompt") or body.get("text") or "").strip()
+        timeout_sec = max(8.0, min(float(body.get("timeout_sec") or 48.0), 180.0))
+        run_async = bool(body.get("async"))
+        reason_code = str(body.get("reason_code") or "")
+        context_hint = str(body.get("context_hint") or "")
+        auto_approve = bool(body.get("auto_approve_confirmations", True))
+        ws_dir = str(body.get("workspace") or "")
+
+        resolved = self.resolve_effective_display(b, desk_mode, auto_start=True, workspace=ws_dir)
+        if not resolved.get("ready"):
+            return {
+                "ok": False,
+                "status": "display_not_ready",
+                "error": f"{SELF_HOST_ID} Bot ({b}) 虚拟桌面未就绪",
+            }
+        target_label = format_bot_target(SELF_HOST_ID, b, desk_mode)
+
+        def _cap() -> dict[str, Any]:
+            return self.capture_frame(b, mode=desk_mode, quality=78, scale=1.0, prev_hash="")
+
+        def _disp(ev: dict[str, Any]) -> dict[str, Any]:
+            return self.dispatch_input(b, ev, mode=desk_mode)
+
+        def _open_url(u: str) -> dict[str, Any]:
+            return self.ensure_bot_desktop(b, workspace=ws_dir, url=u, mode="isolated", launch_kind="browser")
+
+        runner_kwargs: dict[str, Any] = {
+            "capture_fn": _cap,
+            "dispatch_fn": _disp,
+            "open_url_fn": _open_url,
+            "mode": ff_mode,
+            "timeout_sec": timeout_sec,
+            "auto_approve_confirmations": auto_approve,
+            "reason_code": reason_code,
+            "context_hint": context_hint,
+        }
+        if run_async:
+            return ffb.start_background_freefall_job(
+                target_label=target_label,
+                prompt=prompt,
+                runner_kwargs=runner_kwargs,
+            )
+        return ffb.run_freefall_virtual_session_sync(
+            target_label=target_label,
+            prompt=prompt,
+            **runner_kwargs,
+        )
 
     def _describe_single_display(
         self,
@@ -2436,8 +2511,7 @@ class LocalBotDesktopManager:
             return {"ok": False, "error": f"{SELF_HOST_ID} 未安装 xdotool"}
 
         ev_type = str(event.get("type") or "").strip().lower()
-        if ev_type != "mousemove":
-            self._frame_micro_cache.clear()
+        self._frame_micro_cache.clear()
         sw = max(1.0, float(event.get("stream_width") or 1440))
         sh = max(1.0, float(event.get("stream_height") or 900))
         dw = max(1.0, float(event.get("device_width") or sw))
@@ -2796,85 +2870,86 @@ def get_fleet_catalog(*, force: bool = False) -> dict[str, Any]:
         if not force and _FLEET_CACHE_STATE["data"] is not None and (now2 - float(_FLEET_CACHE_STATE["ts"])) < 3.0:
             return _FLEET_CACHE_STATE["data"]
         local_data = LOCAL_MANAGER.list_all_bots(force=force)
-    local_data["reachable"] = True
-    hosts: dict[str, Any] = {SELF_HOST_ID: local_data}
-    other_host = "thinkbook" if SELF_HOST_ID == "leishen" else "leishen"
-    if other_host == "thinkbook":
-        try:
-            tb_data = _call_thinkbook_daemon_json("GET", "/local/bot-desktop/list", timeout=2.8)
-            tb_data["reachable"] = True
-            hosts["thinkbook"] = tb_data
-        except Exception as exc:
-            hosts["thinkbook"] = {
-                "ok": False,
-                "host_id": "thinkbook",
-                "reachable": False,
-                "error": str(exc),
-                "bots": [],
-                "active_browsers": [],
-            }
+        local_data["reachable"] = True
+        hosts: dict[str, Any] = {SELF_HOST_ID: local_data}
+        other_host = "thinkbook" if SELF_HOST_ID == "leishen" else "leishen"
+        if other_host == "thinkbook":
+            try:
+                tb_data = _call_thinkbook_daemon_json("GET", "/local/bot-desktop/list", timeout=2.8)
+                tb_data["reachable"] = True
+                hosts["thinkbook"] = tb_data
+            except Exception as exc:
+                hosts["thinkbook"] = {
+                    "ok": False,
+                    "host_id": "thinkbook",
+                    "reachable": False,
+                    "error": str(exc),
+                    "bots": [],
+                    "active_browsers": [],
+                }
 
-    by_host_bot: dict[str, dict[str, dict[str, Any]]] = {}
-    all_bot_ids: set[str] = set()
-    for hid, hinfo in hosts.items():
-        bmap: dict[str, dict[str, Any]] = {}
-        for item in (hinfo.get("bots") or []):
-            bid = str(item.get("bot_id") or "")
-            if bid:
-                bmap[bid] = item
-                all_bot_ids.add(bid)
-        by_host_bot[hid] = bmap
+        by_host_bot: dict[str, dict[str, dict[str, Any]]] = {}
+        all_bot_ids: set[str] = set()
+        for hid, hinfo in hosts.items():
+            bmap: dict[str, dict[str, Any]] = {}
+            for item in (hinfo.get("bots") or []):
+                bid = str(item.get("bot_id") or "")
+                if bid:
+                    bmap[bid] = item
+                    all_bot_ids.add(bid)
+            by_host_bot[hid] = bmap
 
-    recommended_hosts: dict[str, str] = {}
-    for bid in sorted(all_bot_ids):
-        tb_b = by_host_bot.get("thinkbook", {}).get(bid) or {}
-        ls_b = by_host_bot.get("leishen", {}).get(bid) or {}
-        tb_reach = bool(hosts.get("thinkbook", {}).get("reachable"))
+        recommended_hosts: dict[str, str] = {}
+        for bid in sorted(all_bot_ids):
+            tb_b = by_host_bot.get("thinkbook", {}).get(bid) or {}
+            ls_b = by_host_bot.get("leishen", {}).get(bid) or {}
+            tb_reach = bool(hosts.get("thinkbook", {}).get("reachable"))
 
-        def _score(b_item: dict[str, Any], host_name: str) -> int:
-            if not b_item:
-                return -100
-            sc = 0
-            if b_item.get("ready"):
-                sc += 40
-            if b_item.get("live_display"):
-                sc += 35
-            if b_item.get("executing_now"):
-                sc += 25
-            if b_item.get("ide_installed"):
-                sc += 18
-            if b_item.get("daemon_online"):
-                sc += 8
-            # Web-bridge bots normally execute on leishen; native IDEs often execute on thinkbook when reachable
-            if b_item.get("kind") == "web_browser" and host_name == "leishen":
-                sc += 10
-            if b_item.get("kind") == "native_ide" and host_name == "thinkbook" and tb_reach:
-                sc += 6
-            return sc
+            def _score(b_item: dict[str, Any], host_name: str) -> int:
+                if not b_item:
+                    return -100
+                sc = 0
+                if b_item.get("ready"):
+                    sc += 40
+                if b_item.get("live_display"):
+                    sc += 35
+                if b_item.get("executing_now"):
+                    sc += 25
+                if b_item.get("ide_installed"):
+                    sc += 18
+                if b_item.get("daemon_online"):
+                    sc += 8
+                # Web-bridge bots normally execute on leishen; native IDEs often execute on thinkbook when reachable
+                if b_item.get("kind") == "web_browser" and host_name == "leishen":
+                    sc += 10
+                if b_item.get("kind") == "native_ide" and host_name == "thinkbook" and tb_reach:
+                    sc += 6
+                return sc
 
-        sc_tb = _score(tb_b, "thinkbook") if tb_reach else -999
-        sc_ls = _score(ls_b, "leishen")
-        recommended_hosts[bid] = "thinkbook" if sc_tb > sc_ls else "leishen"
+            sc_tb = _score(tb_b, "thinkbook") if tb_reach else -999
+            sc_ls = _score(ls_b, "leishen")
+            recommended_hosts[bid] = "thinkbook" if sc_tb > sc_ls else "leishen"
 
-    all_active_desktops: list[dict[str, Any]] = []
-    for hid in ("thinkbook", "leishen"):
-        h_obj = hosts.get(hid) or {}
-        for item in (h_obj.get("active_desktops") or h_obj.get("active_browsers") or []):
-            if isinstance(item, dict):
-                all_active_desktops.append({**item, "host_id": hid})
+        all_active_desktops: list[dict[str, Any]] = []
+        for hid in ("thinkbook", "leishen"):
+            h_obj = hosts.get(hid) or {}
+            for item in (h_obj.get("active_desktops") or h_obj.get("active_browsers") or []):
+                if isinstance(item, dict):
+                    all_active_desktops.append({**item, "host_id": hid})
 
-    result_payload = {
-        "ok": True,
-        "self_host": SELF_HOST_ID,
-        "hosts": hosts,
-        "all_active_desktops": all_active_desktops,
-        "recommended_hosts": recommended_hosts,
-        "specs": BOT_SPECS,
-        "ts": time.time(),
-    }
-    _FLEET_CACHE_STATE["data"] = result_payload
-    _FLEET_CACHE_STATE["ts"] = time.monotonic()
-    return result_payload
+        result_payload = {
+            "ok": True,
+            "self_host": SELF_HOST_ID,
+            "hosts": hosts,
+            "all_active_desktops": all_active_desktops,
+            "recommended_hosts": recommended_hosts,
+            "specs": BOT_SPECS,
+            "freefall": ffb.brain_reachable(),
+            "ts": time.time(),
+        }
+        _FLEET_CACHE_STATE["data"] = result_payload
+        _FLEET_CACHE_STATE["ts"] = time.monotonic()
+        return result_payload
 
 
 def remote_target_info(target: str) -> dict[str, Any]:
@@ -2890,7 +2965,17 @@ def remote_target_action(target: str, action: str, payload: dict[str, Any] | Non
     body = {**(payload or {}), "bot": bot_id, "action": action, "mode": (payload or {}).get("mode") or mode}
     if host_id == SELF_HOST_ID:
         return LOCAL_MANAGER.bot_action(bot_id, action, body)
-    return _call_thinkbook_daemon_json("POST", "/local/bot-desktop/action", body, timeout=14.0)
+    act_low = str(action or "").strip().lower()
+    req_timeout = (
+        max(22.0, float(body.get("timeout_sec") or 48.0) + 12.0)
+        if act_low in ("freefall_run", "freefall", "freefall_auto", "skydive") and not body.get("async")
+        else 14.0
+    )
+    return _call_thinkbook_daemon_json("POST", "/local/bot-desktop/action", body, timeout=req_timeout)
+
+
+def remote_target_freefall(target: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+    return remote_target_action(target, "freefall_run", payload)
 
 
 def capture_target_frame(
@@ -2982,6 +3067,7 @@ def build_daemon_app():
         return resp
 
     async def handle_health(_request: web.Request) -> web.Response:
+        ff_state = await asyncio.to_thread(ffb.brain_reachable)
         return web.json_response({
             "ok": True,
             "service": "agui-bot-desktop-daemon",
@@ -2989,6 +3075,7 @@ def build_daemon_app():
             "host_id": SELF_HOST_ID,
             "hostname": socket.gethostname(),
             "display0_ready": _x11_socket_exists(0),
+            "freefall": ff_state,
         })
 
     async def handle_list(_request: web.Request) -> web.Response:
@@ -3061,6 +3148,34 @@ def build_daemon_app():
             mode = str(body.get("mode") or "auto")
         ev = body.get("event") if isinstance(body.get("event"), dict) else body
         res = await asyncio.to_thread(LOCAL_MANAGER.dispatch_input, bot_id, ev, mode=mode)
+        return web.json_response(res)
+
+    async def handle_freefall_get(request: web.Request) -> web.Response:
+        jid = str(request.query.get("job_id") or "").strip()
+        if jid:
+            job = ffb.get_freefall_job(jid)
+            if job is None:
+                return web.json_response({"ok": False, "error": f"Unknown job_id: {jid}"}, status=404)
+            return web.json_response({"ok": True, "job": job})
+        tgt = str(request.query.get("target") or "").strip()
+        ff_state = await asyncio.to_thread(ffb.brain_reachable)
+        return web.json_response({
+            "ok": True,
+            "host_id": SELF_HOST_ID,
+            "brain": ff_state,
+            "jobs": ffb.list_freefall_jobs(target=tgt, limit=20),
+        })
+
+    async def handle_freefall_post(request: web.Request) -> web.Response:
+        body = await request.json() if request.can_read_body else {}
+        body = body if isinstance(body, dict) else {}
+        raw_target = str(body.get("target") or "")
+        if raw_target and is_bot_desktop_target(raw_target):
+            _, bot_id, mode = parse_bot_target(raw_target)
+            body.setdefault("mode", mode)
+        else:
+            bot_id = str(body.get("bot") or "antigravity")
+        res = await asyncio.to_thread(LOCAL_MANAGER.run_freefall, bot_id, body)
         return web.json_response(res)
 
     active_ws_set: set[Any] = set()
@@ -3286,6 +3401,8 @@ def build_daemon_app():
     app.router.add_get("/local/bot-desktop/frame", handle_frame)
     app.router.add_get("/local/bot-desktop/snapshot", handle_frame)
     app.router.add_post("/local/bot-desktop/input", handle_input)
+    app.router.add_get("/local/bot-desktop/freefall", handle_freefall_get)
+    app.router.add_post("/local/bot-desktop/freefall", handle_freefall_post)
     app.router.add_get("/local/bot-desktop/ws", handle_ws)
     return app
 

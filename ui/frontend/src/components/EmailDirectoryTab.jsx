@@ -5,6 +5,7 @@ import {
   Check,
   CheckCircle2,
   ChevronDown,
+  ChevronLeft,
   ChevronUp,
   Clock,
   Copy,
@@ -22,6 +23,7 @@ import {
   MailCheck,
   MailOpen,
   Monitor,
+  MoreHorizontal,
   Play,
   Plus,
   RefreshCw,
@@ -29,22 +31,27 @@ import {
   Search,
   Shield,
   ShieldCheck,
+  SlidersHorizontal,
   Smartphone,
   Sparkles,
   Star,
   Terminal,
   Trash2,
+  X,
 } from 'lucide-react';
 import { apiFetch, fmtTs, naturalCompare } from '../api';
 import { batchExtractAllGoogleSmart, callCompanion, extractBrowserCookiesSmart } from '../localBridge';
+import PhoneChassisCard from './PhoneChassisCard';
 import RemoteDesktopViewer from './RemoteDesktopViewer';
+import SealTargetButtons, { useSealTargets } from './SealTargetButtons';
 import RecoveryQueueBanner from './RecoveryQueueBanner';
 import { ActionBtn, DrawerModal, StatusBadge } from './UiPrimitives';
+import { PlatformLogo } from './FreePlatformPluginsPane';
 
 const LS_EMAIL_FILTER_KEY = 'agui.email_directory.filters.v1';
 
 const SEAL_LEVEL_META = {
-  sealed: { label: '已永久固化', cls: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200', icon: '🔒' },
+  sealed: { label: '主机已固化', cls: 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200', icon: '🖥️' },
   staged: { label: '待固化', cls: 'border-amber-500/45 bg-amber-500/15 text-amber-200', icon: '🟡' },
   unsealed: { label: '未固化', cls: 'border-slate-700 bg-slate-900/90 text-slate-400', icon: '⚪' },
 };
@@ -332,8 +339,15 @@ function PlatformOnboardSummaryBoard({
   );
 }
 
-export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpenRemoteDesktop, onRefreshOverview, notify }) {
+export default function EmailDirectoryTab({ isActive = true, onGoHome, onSwitchPool, onOpenRemoteDesktop, onRefreshOverview, notify }) {
   const [openingDesktopEmail, setOpeningDesktopEmail] = useState('');
+  const { targets: sealTargets, refresh: refreshSealTargets } = useSealTargets({ autoLoad: true });
+  const [phoneSealPane, setPhoneSealPane] = useState(null);
+  const [phoneAutoSleep, setPhoneAutoSleep] = useState(true);
+  const [phoneActionBusy, setPhoneActionBusy] = useState('');
+  const [wakingPhoneKey, setWakingPhoneKey] = useState('');
+  const phoneSealRef = useRef(null);
+  const phoneLogsEndRef = useRef(null);
   const initFilters = useMemo(() => loadSavedFilters(), []);
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(false);
@@ -402,6 +416,33 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
     sealingEmail: '',
   });
   const [showMoreGmailTools, setShowMoreGmailTools] = useState(false);
+  const [selectedEmailKey, setSelectedEmailKey] = useState('');
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [iosPopover, setIosPopover] = useState(null); // null | 'add' | 'more' | 'filter'
+  const [stewardModalOpen, setStewardModalOpen] = useState(false);
+  const [expandedDropEmail, setExpandedDropEmail] = useState({});
+  const iosPopoverRef = useRef(null);
+  const filterPopoverRef = useRef(null);
+  useEffect(() => {
+    if (!iosPopover) return undefined;
+    const onDown = (ev) => {
+      const inNav = iosPopoverRef.current && iosPopoverRef.current.contains(ev.target);
+      const inFilter = filterPopoverRef.current && filterPopoverRef.current.contains(ev.target);
+      if (!inNav && !inFilter) {
+        setIosPopover(null);
+      }
+    };
+    const onKey = (ev) => {
+      if (ev.key === 'Escape') setIosPopover(null);
+    };
+    document.addEventListener('mousedown', onDown);
+    document.addEventListener('keydown', onKey);
+    return () => {
+      document.removeEventListener('mousedown', onDown);
+      document.removeEventListener('keydown', onKey);
+    };
+  }, [iosPopover]);
+
   const [onboardMatrix, setOnboardMatrix] = useState({ open: false, loading: false, data: null });
 
   const loadOnboardMatrix = useCallback(async ({ openPanel = false, silent = false } = {}) => {
@@ -1685,7 +1726,7 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
         if (j && j.status !== 'running') {
           if (j.result?.ok) {
             notify(`✅ ${emailAddr} 已签发并绑定 IMAP 993 应用专用密码（此后免浏览器 0.4s 直收验证码，免疫网页退登与跨区 IP）`, 'success');
-            loadEmails(true);
+            loadDirectory({ silent: true });
             loadDropInvestigations();
           } else {
             notify(`⚠️ ${emailAddr} 签发应用密码受阻: ${j.result?.error || j.error || '需先开启 2FA 或人工确认'}`, 'warning');
@@ -2300,495 +2341,1087 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
   const drawerDetail = drawer.detail;
   const drawerTotp = getLiveTotp(drawerDetail);
 
-  return (
-    <div className="space-y-4">
-      {/* Header & Summary */}
-      <div className="rounded-xl border border-slate-800 bg-[#0e1422] p-4 space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div>
-            <div className="flex flex-wrap items-center gap-2">
-              <Mail className="h-4 w-4 text-cyan-300" />
-              <h2 className="text-base font-semibold text-slate-100">按邮箱分类总账 · Gmail 持久化保活与收件箱</h2>
-              <span className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300 tabular-nums">
-                2FA 已配 {summary.with_2fa}
-              </span>
-              <span className="rounded-md border border-cyan-500/30 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-300 tabular-nums">
-                可在线取码 {summary.otp_ready}
-              </span>
-              {gmailSummary.total > 0 && (
-                <span className="rounded-md border border-emerald-500/35 bg-emerald-500/12 px-2 py-0.5 text-[11px] text-emerald-200 tabular-nums">
-                  Gmail 持久在线 {gmailSummary.logged_in || 0}/{gmailSummary.total}
-                </span>
+  const dropInvMap = useMemo(() => {
+    const m = new Map();
+    for (const inv of (dropInv.data?.active_investigations || [])) {
+      if (inv?.email) m.set(String(inv.email).toLowerCase(), inv);
+    }
+    return m;
+  }, [dropInv.data]);
+
+  const selectedRow = useMemo(() => {
+    if (selectedEmailKey) {
+      const hit = filteredEmails.find((r) => r.canonical_email === selectedEmailKey);
+      if (hit) return hit;
+    }
+    return filteredEmails[0] || null;
+  }, [filteredEmails, selectedEmailKey]);
+
+  const isStewardRunning = sealJobs.some((j) => j.mode === 'account_steward' && j.status === 'running');
+  const isThinkbookScanning = gmailBatch.batchHarvesting || sealJobs.some((j) => j.mode === 'thinkbook_batch' && j.status === 'running');
+  const isOnboardRunning = sealJobs.some((j) => j.mode === 'platform_onboard' && j.status === 'running');
+  const isSealingAll = gmailBatch.sealingAll || sealJobs.some((j) => j.mode === 'seal_and_sync' && j.status === 'running' && (!j._target_emails || j._target_emails.length !== 1));
+  const droppedCount = Number(gmailSummary.dropped_7d_count || 0);
+  const sharedSidCount = Number(dropInv.data?.coexistence_stats?.shared_sid_count || 0);
+  const sharedDecoupleCount = Number(dropInv.data?.coexistence_stats?.shared_decouple_ready_count || sharedSidCount || 0);
+  const indepSidText = dropInv.data?.coexistence_stats
+    ? `${dropInv.data.coexistence_stats.independent_sid_count}/${dropInv.data.coexistence_stats.sealed_active_count} 独立 SID`
+    : '独立 SID 已开启';
+  const advFilterActive = capFilter !== 'all' && capFilter !== 'gmail_dropped_7d';
+
+  const openAddEmailModal = () => {
+    setAddEmailModal({
+      open: true,
+      email: '',
+      password: '',
+      email_password: '',
+      cursor_password: '',
+      totp_secret: '',
+      app_password: '',
+      imap_host: '',
+      imap_port: '993',
+      recovery_email: '',
+      recovery_sms: '',
+      note: '',
+      batchText: '',
+      saving: false,
+    });
+  };
+
+  async function startPhoneSealForRow(row, p) {
+    const em = row.canonical_email;
+    setMobileDetailOpen(false);
+    setPhoneSealPane({
+      jobId: '',
+      job: null,
+      email: em,
+      target: p.viewer_target || 'emulator',
+      label: p.name,
+      shortLabel: p.short_label || p.name,
+      phoneId: p.id,
+      slotId: '',
+      mode: p.id === 'cloud:isolated' ? 'isolated' : (p.id === 'cloud:minimal' ? 'minimal' : 'physical'),
+      proxyPort: Number(row.gmail_session?.pinned_proxy_port || 0),
+      message: `正在拉起 ${p.short_label || p.name} 并启动 Android 系统级 GMS 自动绑号引擎...`,
+      busy: true,
+      completing: false,
+    });
+    setTimeout(() => phoneSealRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 80);
+    try {
+      const res = await apiFetch('/api/emails/gmail/seal-phone/start', {
+        method: 'POST',
+        timeoutMs: 120000,
+        body: JSON.stringify({
+          email: em,
+          target_id: p.id,
+          auto_sleep_cloud: phoneAutoSleep,
+        }),
+      });
+      setPhoneSealPane({
+        jobId: res.job_id || res.job?.job_id || '',
+        job: res.job || null,
+        email: res.email || em,
+        target: res.target || p.viewer_target || 'emulator',
+        label: res.label || p.name,
+        shortLabel: res.short_label || p.short_label || p.name,
+        phoneId: res.target_id || p.id,
+        slotId: res.slot_id || '',
+        mode: res.mode || 'isolated',
+        proxyPort: Number(res.proxy_port || row.gmail_session?.pinned_proxy_port || 0),
+        message: res.message || '',
+        busy: false,
+        completing: false,
+      });
+      notify?.(res.message || `已启动 ${p.short_label || p.name} 系统级 GMS 自动绑号`, 'success');
+      setTimeout(() => phoneSealRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 100);
+    } catch (err) {
+      notify?.(`启动手机固化失败: ${err.message}`, 'error');
+      setPhoneSealPane(null);
+    }
+  }
+
+  async function wakePhoneForRow(emailAddr, targetId = 'cloud:isolated') {
+    const key = `${emailAddr}:${targetId}`;
+    setWakingPhoneKey(key);
+    setMobileDetailOpen(false);
+    setPhoneSealPane({
+      jobId: '',
+      job: null,
+      email: emailAddr,
+      target: targetId === 'cloud:minimal' ? 'emulator' : '',
+      label: '唤醒专属 GMS 云手机接验证',
+      shortLabel: '专属云手机',
+      phoneId: targetId,
+      slotId: '',
+      mode: targetId === 'cloud:isolated' ? 'isolated' : (targetId === 'cloud:minimal' ? 'minimal' : 'physical'),
+      proxyPort: 0,
+      message: `正在唤醒 ${emailAddr} 的 GMS 绑定手机用于接收 Google 数字点击验证...`,
+      busy: true,
+      completing: false,
+    });
+    setTimeout(() => phoneSealRef.current?.scrollIntoView({ behavior: 'smooth', block: 'nearest' }), 80);
+    try {
+      const res = await apiFetch('/api/emails/gmail/wake-phone', {
+        method: 'POST',
+        timeoutMs: 120000,
+        body: JSON.stringify({ email: emailAddr, target_id: targetId }),
+      });
+      setPhoneSealPane({
+        jobId: res.job_id || res.job?.job_id || '',
+        job: res.job || null,
+        email: res.email || emailAddr,
+        target: res.target || 'emulator',
+        label: res.label || '专属隔离云手机',
+        shortLabel: res.short_label || '专属云手机',
+        phoneId: res.target_id || targetId,
+        slotId: res.slot_id || '',
+        mode: res.mode || 'isolated',
+        proxyPort: Number(res.proxy_port || 0),
+        message: res.message || '',
+        busy: false,
+        completing: false,
+      });
+      notify?.(res.message || '📲 云手机已唤醒，请在手机画面点击 Google 数字验证', 'success');
+    } catch (err) {
+      notify?.(`唤醒手机失败: ${err.message}`, 'error');
+      setPhoneSealPane(null);
+    } finally {
+      setWakingPhoneKey('');
+    }
+  }
+
+  async function runPhoneJobAction(action, extra = {}) {
+    if (!phoneSealPane?.jobId) return;
+    setPhoneActionBusy(action);
+    try {
+      const res = await apiFetch(`/api/emails/gmail/seal-phone/job/${encodeURIComponent(phoneSealPane.jobId)}/action`, {
+        method: 'POST',
+        timeoutMs: 90000,
+        body: JSON.stringify({ action, ...extra }),
+      });
+      if (res?.job) {
+        setPhoneSealPane((prev) => (prev && prev.jobId === res.job.job_id ? {
+          ...prev,
+          job: res.job,
+          proxyPort: Number(res.job.proxy_port || prev.proxyPort || 0),
+          message: res.job.message || prev.message,
+        } : prev));
+      }
+      if (action === 'complete_now' || action === 'sleep_now') {
+        notify?.(res?.job?.message || '✅ 手机固化操作已完成', 'success');
+        await loadDirectory({ silent: true });
+      } else if (action !== 'set_auto_sleep' && res?.job?.message) {
+        notify?.(res.job.message, 'info');
+      }
+    } catch (err) {
+      notify?.(`手机操作失败: ${err.message}`, 'error');
+    } finally {
+      setPhoneActionBusy('');
+    }
+  }
+
+  async function completePhoneSealNow() {
+    if (!phoneSealPane) return;
+    if (phoneSealPane.jobId) {
+      await runPhoneJobAction('complete_now', { auto_sleep_cloud: phoneAutoSleep });
+      return;
+    }
+    setPhoneSealPane((prev) => (prev ? { ...prev, completing: true } : prev));
+    try {
+      const res = await apiFetch('/api/emails/gmail/seal-phone/complete', {
+        method: 'POST',
+        timeoutMs: 90000,
+        body: JSON.stringify({
+          email: phoneSealPane.email,
+          target_id: phoneSealPane.phoneId,
+          slot_id: phoneSealPane.slotId || '',
+          auto_sleep_cloud: phoneAutoSleep,
+          phone_label: phoneSealPane.shortLabel || phoneSealPane.label,
+        }),
+      });
+      const tierTxt = res?.gms_bound ? 'GMS 系统级已绑定（可接数字验证）' : '仅浏览器会话态';
+      notify?.(`✅ 已完成手机固化 (${tierTxt})：${phoneSealPane.email}`, 'success');
+      setPhoneSealPane(null);
+      await loadDirectory({ silent: true });
+    } catch (err) {
+      notify?.(`完成手机固化失败: ${err.message}`, 'error');
+      setPhoneSealPane((prev) => (prev ? { ...prev, completing: false } : prev));
+    }
+  }
+
+  async function closePhoneSealPane() {
+    const jid = phoneSealPane?.jobId;
+    const isRunning = phoneSealPane?.job?.status === 'running';
+    setPhoneSealPane(null);
+    if (jid && isRunning) {
+      try {
+        await apiFetch(`/api/emails/gmail/seal-phone/job/${encodeURIComponent(jid)}/cancel`, { method: 'POST' });
+      } catch {
+        // ignore
+      }
+    }
+  }
+
+  useEffect(() => {
+    const jid = phoneSealPane?.jobId;
+    const st = phoneSealPane?.job?.status;
+    if (!jid || (st && st !== 'running')) return undefined;
+    let cancelled = false;
+    const timer = setInterval(async () => {
+      try {
+        const res = await apiFetch(`/api/emails/gmail/seal-phone/job/${encodeURIComponent(jid)}`);
+        if (cancelled || !res?.job) return;
+        const j = res.job;
+        setPhoneSealPane((prev) => {
+          if (!prev || prev.jobId !== jid) return prev;
+          return {
+            ...prev,
+            job: j,
+            proxyPort: Number(j.proxy_port || prev.proxyPort || 0),
+            slotId: j.slot_id || prev.slotId,
+            target: j.target || prev.target,
+            message: j.message || prev.message,
+          };
+        });
+        if (j.status === 'done') {
+          notify?.(
+            j.gms_bound
+              ? `🎉 ${j.email} 已完成 Android 系统级 GMS 绑定并固化（可接 Google 数字点击验证）！`
+              : `✅ ${j.email} 手机固化已保存（当前为浏览器态）`,
+            'success',
+          );
+          loadDirectory({ silent: true });
+        }
+      } catch {
+        // ignore transient poll errors
+      }
+    }, 1800);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [phoneSealPane?.jobId, phoneSealPane?.job?.status, loadDirectory, notify]);
+
+  useEffect(() => {
+    const onMsg = (ev) => {
+      if (ev?.data?.type === 'agui-phone-seal-done') {
+        notify?.(`✅ 独立手机窗口已完成固化：${ev.data.email || ''}`, 'success');
+        loadDirectory({ silent: true });
+      }
+    };
+    window.addEventListener('message', onMsg);
+    return () => window.removeEventListener('message', onMsg);
+  }, [loadDirectory, notify]);
+
+  function renderProviderIcon(provider) {
+    if (provider === 'gmail') {
+      return (
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-rose-500/25 bg-rose-500/10 text-sm font-bold text-rose-300">
+          G
+        </span>
+      );
+    }
+    if (provider === 'outlook') {
+      return (
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-cyan-500/25 bg-cyan-500/10 text-sm font-bold text-cyan-300">
+          O
+        </span>
+      );
+    }
+    if (provider === 'icloud') {
+      return (
+        <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-600/60 bg-slate-800/80 text-xs font-bold text-slate-100">
+          iC
+        </span>
+      );
+    }
+    return (
+      <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-700 bg-slate-900 text-xs font-bold text-slate-300">
+        M
+      </span>
+    );
+  }
+
+  function renderRowStatusLine(row) {
+    const gs = row.gmail_session || {};
+    const inv = dropInvMap.get(String(row.canonical_email || '').toLowerCase());
+    if (gs.dropped_7d || inv) {
+      return (
+        <span className="font-medium text-rose-300">
+          ● 掉固化 · {inv?.root_cause_label || gs.drop_reason || '需 :98 人工确认'}
+        </span>
+      );
+    }
+    const pSeals = Object.values(gs.phone_seals || {}).filter((v) => v && String(v.status || '').startsWith('sealed'));
+    const firstPhone = pSeals[0] || null;
+    const phoneTag = firstPhone
+      ? `${firstPhone.device_model || firstPhone.phone_label || '云手机'}${firstPhone.adb_port ? `:${firstPhone.adb_port}` : ''}`
+      : '';
+    if (row.provider === 'gmail' && gs.seal_level === 'sealed') {
+      return (
+        <span className="text-emerald-300">
+          ● 已固化{gs.pinned_proxy_port > 0 ? ` :${gs.pinned_proxy_port}` : ''}{gs.remaining_days > 0 ? ` · ${gs.remaining_days}天` : ''}{gs.status === 'logged_in' ? ' · 在线' : ''}
+          {firstPhone && (
+            <span className={`ml-1.5 ${firstPhone.can_receive_google_prompt ? 'text-cyan-300' : 'text-amber-300'}`}>
+              · 📱{phoneTag}
+            </span>
+          )}
+        </span>
+      );
+    }
+    if (row.otp_capabilities?.ready) {
+      return <span className="text-slate-400">● {row.otp_capabilities.hint || '可直收验证码'}</span>;
+    }
+    if (row.provider === 'gmail' && gs.seal_level === 'staged') {
+      return <span className="text-amber-300">● 待固化{gs.pinned_proxy_port > 0 ? ` :${gs.pinned_proxy_port}` : ''}</span>;
+    }
+    return <span className="text-slate-500">● {row.note ? row.note : '未固化'}</span>;
+  }
+
+  function renderInspector(row) {
+    if (!row) {
+      return (
+        <div className="rounded-[24px] border border-slate-800/90 bg-[#0d1322] p-8 text-center text-xs text-slate-400">
+          选择左侧任意邮箱查看固化状态、2FA、收码与关联账号池
+        </div>
+      );
+    }
+    const gs = row.gmail_session || {};
+    const otpCaps = row.otp_capabilities || {};
+    const liveTotp = getLiveTotp(row);
+    const inv = dropInvMap.get(String(row.canonical_email || '').toLowerCase());
+    const isDropped = Boolean(gs.dropped_7d || inv);
+    const isSealed = (gs.seal_level || row.seal_status?.level || 'unsealed') === 'sealed';
+    const isSealingRow = runningSealEmails.has(row.canonical_email);
+    const canOpenDesktop = row.provider === 'gmail' || gs.has_persistent_profile || isSealed;
+    const phoneSealsList = Object.entries(gs.phone_seals || {}).filter(([, v]) => v && String(v.status || '').startsWith('sealed'));
+    const expForensic = Boolean(expandedDropEmail[row.canonical_email]);
+    const bindings = Array.isArray(row.bindings) ? row.bindings : [];
+    const rowSeals = {
+      hosts: isSealed ? { leishen: { status: 'sealed', host_label: '雷神主机' } } : {},
+      phones: gs.phone_seals || {},
+    };
+
+    return (
+      <div className="space-y-4 rounded-[24px] border border-slate-800/90 bg-[#0d1322] p-5 shadow-xl">
+        {/* Inspector Header */}
+        <div className="flex items-start justify-between gap-2.5">
+          <div className="flex min-w-0 items-start gap-3">
+            {renderProviderIcon(row.provider)}
+            <div className="min-w-0">
+              <div className="break-all font-mono text-sm font-semibold text-slate-50 select-all">
+                {row.canonical_email}
+              </div>
+              {row.recovery_email && (
+                <div className="mt-0.5 truncate text-[11px] text-slate-400">
+                  辅助邮箱: <span className="font-mono text-slate-300">{row.recovery_email}</span>
+                </div>
+              )}
+              {row.note && (
+                <div className="mt-0.5 line-clamp-2 text-[11px] text-slate-500" title={row.note}>
+                  {row.note}
+                </div>
               )}
             </div>
-            <p className="mt-1 text-xs text-slate-400">
-              按规范邮箱聚合跨 8 个账号池及 Vault 凭据；自动同步 Gemini/Google/ChatGPT Web 已有会话到持久化 Chrome 目录并定时保活，支持直接在 WebUI 打开任意邮箱查看完整邮件正文。
-            </p>
           </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <ActionBtn onClick={() => loadDirectory({ silent: false })} loading={loading || refreshing}>
-              <RefreshCw className="h-3.5 w-3.5" /> 刷新全量邮箱
-            </ActionBtn>
+          <button
+            type="button"
+            onClick={() => copyValue(`em:${row.canonical_email}`, row.canonical_email, '邮箱')}
+            className="shrink-0 rounded-lg border border-slate-700/80 bg-[#151e33] px-2.5 py-1 text-[11px] font-medium text-slate-200 transition hover:border-cyan-500/50"
+          >
+            {copiedId === `em:${row.canonical_email}` ? '已复制' : '复制'}
+          </button>
+        </div>
+
+        {/* 4 Clean Primary Quick Action Tiles */}
+        <div className="grid grid-cols-2 gap-2 text-xs">
+          <button
+            type="button"
+            onClick={() => openEmailDrawer(row, { focusSection: 'inbox', autoFetch: false })}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-cyan-500 px-3 py-2.5 font-semibold text-slate-950 transition hover:bg-cyan-400"
+          >
+            <MailOpen className="h-3.5 w-3.5" /> 打开收件箱
+          </button>
+          <button
+            type="button"
+            onClick={() => openEmailDrawer(row, { focusSection: 'otp', autoFetch: false })}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-700 bg-[#151e33] px-3 py-2.5 font-semibold text-slate-100 transition hover:bg-[#1b2742]"
+          >
+            <Inbox className="h-3.5 w-3.5 text-cyan-300" /> 读取验证码
+          </button>
+          {canOpenDesktop ? (
+            <button
+              type="button"
+              disabled={openingDesktopEmail === row.canonical_email}
+              onClick={() => openEmailInRemoteDesktop(row.canonical_email, { target: 'recovery' })}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-[11.5px] font-medium text-emerald-200 transition hover:border-emerald-500/40 hover:bg-emerald-950/25 disabled:opacity-50"
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              {openingDesktopEmail === row.canonical_email ? '打开中...' : '浏览器打开'}
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={() => openEmailDrawer(row, { focusSection: 'edit' })}
+              className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-[11.5px] font-medium text-slate-200 transition hover:border-slate-600"
+            >
+              <Edit3 className="h-3.5 w-3.5" /> 编辑凭据
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => openEmailDrawer(row, { focusSection: 'overview' })}
+            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-slate-800 bg-[#090d16] px-3 py-2 text-[11.5px] font-medium text-slate-200 transition hover:border-slate-600"
+          >
+            <KeyRound className="h-3.5 w-3.5 text-amber-300" /> 完整详情
+          </button>
+        </div>
+
+        {/* Contextual Drop Alert Card (ONLY when this email actually dropped!) */}
+        {isDropped && (
+          <div className="space-y-2 rounded-2xl border border-rose-500/45 bg-rose-950/25 p-3.5 text-xs">
+            <div className="flex items-center gap-1.5 font-semibold text-rose-200">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0 text-rose-400" />
+              <span>{inv?.root_cause_label || '7天掉固化 · 需重新验证'}</span>
+            </div>
+            <p className="text-[11.5px] leading-relaxed text-slate-200">
+              {inv?.recommended_action || inv?.diagnosis || gs.drop_reason || gs.last_error || 'Google 会话需要重新验证固化。'}
+            </p>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              {inv?.has_password && (
+                <button
+                  type="button"
+                  onClick={() => runDropAutoHeal([row.canonical_email])}
+                  className="rounded-lg bg-emerald-500 px-3 py-1.5 text-[11px] font-semibold text-slate-950 hover:bg-emerald-400"
+                >
+                  自动自愈
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => sealAndSyncGmails([row.canonical_email], { verifyOnline: true })}
+                className="rounded-lg border border-cyan-500/45 bg-cyan-500/15 px-3 py-1.5 text-[11px] font-semibold text-cyan-100 hover:bg-cyan-500/25"
+              >
+                接入 :98 恢复
+              </button>
+              <button
+                type="button"
+                onClick={() => setExpandedDropEmail((p) => ({ ...p, [row.canonical_email]: !p[row.canonical_email] }))}
+                className="px-1.5 py-1 text-[11px] text-cyan-300 hover:underline"
+              >
+                {expForensic ? '收起日志' : '查看取证日志'}
+              </button>
+            </div>
+            {expForensic && (
+              <div className="space-y-1.5 rounded-xl border border-slate-800 bg-[#080d18] p-2.5 font-mono text-[10.5px] leading-relaxed text-slate-300">
+                {inv?.diagnosis && <div>取证诊断：{inv.diagnosis}</div>}
+                {Array.isArray(inv?.risk_platforms) && inv.risk_platforms.length > 0 && (
+                  <div className="text-amber-200">触发平台：{inv.risk_platforms.join(' · ')}</div>
+                )}
+                {inv?.auto_heal_last_at > 0 && (
+                  <div className="text-cyan-200">
+                    最近自动自愈 ({fmtAgo(inv.auto_heal_last_at)})：{inv.auto_heal_detail || inv.auto_heal_status}
+                  </div>
+                )}
+                {!inv && gs.drop_reason && <div>{gs.drop_reason}</div>}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Prominent Module 1: 永久固化中心 (Host + Phone Sealing Front & Center) */}
+        <div className="space-y-3 rounded-2xl border border-emerald-500/30 bg-[#09121e] p-3.5 shadow-inner">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-emerald-500/40 bg-emerald-500/15 text-emerald-300">
+                <ShieldCheck className="h-3.5 w-3.5" />
+              </span>
+              <span className="text-[13px] font-bold tracking-tight text-slate-50">永久固化中心</span>
+            </div>
+            <span className={`rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+              isSealed
+                ? 'border-emerald-500/45 bg-emerald-500/15 text-emerald-200'
+                : 'border-amber-500/40 bg-amber-500/15 text-amber-200'
+            }`}>
+              {isSealed ? '主机已固化' : (gs.seal_label || '待固化')}
+            </span>
+          </div>
+
+          {/* Primary Host & Phone Seal Action Buttons (Prominent, impossible to miss!) */}
+          {row.provider === 'gmail' && (
+            <div className="rounded-xl border border-slate-800/90 bg-[#070c16] p-2.5">
+              <SealTargetButtons
+                size="sm"
+                seals={rowSeals}
+                proxyPort={Number(gs.pinned_proxy_port || 0)}
+                targets={sealTargets}
+                busyKind={isSealingRow ? 'host' : (phoneSealPane?.email === row.canonical_email && phoneSealPane?.busy ? 'phone' : '')}
+                hostLabel={isSealingRow ? '主机固化中' : (isSealed ? '主机重固化' : '固化到主机')}
+                phoneLabel="固化到手机"
+                onRefreshTargets={refreshSealTargets}
+                onSelectHost={(h) => {
+                  if (h.id === 'thinkbook') {
+                    launchLocalGmailPopup(row.canonical_email);
+                  } else {
+                    sealAndSyncGmails([row.canonical_email], { verifyOnline: true });
+                  }
+                }}
+                onSelectPhone={(p) => startPhoneSealForRow(row, p)}
+              />
+            </div>
+          )}
+
+          {/* Host + Phone Status Cards */}
+          <div className="space-y-2 text-xs">
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800/90 bg-[#070c16] px-3 py-2">
+              <div className="space-y-0.5">
+                <div className="text-[10.5px] text-slate-400">主机固化 & 隔离</div>
+                <div className={`font-mono text-[11.5px] font-semibold ${isSealed ? 'text-emerald-300' : 'text-slate-400'}`}>
+                  {isSealed
+                    ? `${gs.pinned_proxy_port > 0 ? `:${gs.pinned_proxy_port}` : '已固化'}${gs.remaining_days > 0 ? ` · ${gs.remaining_days}天` : ''}`
+                    : (gs.seal_label || '未固化')}
+                </div>
+              </div>
+              {row.provider === 'gmail' && isSealed && (
+                gs.session_isolation === 'shared_cloned_sid' ? (
+                  <button
+                    type="button"
+                    onClick={() => runDecoupleSharedSessions([row.canonical_email])}
+                    className="rounded-md border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-medium text-amber-200 hover:bg-amber-500/25"
+                  >
+                    共享 SID · 点此脱钩
+                  </button>
+                ) : (
+                  <div className="text-[10.5px] font-medium text-teal-300">🔗 独立 SID · 正常</div>
+                )
+              )}
+            </div>
+
+            <div className="space-y-2 rounded-xl border border-slate-800/90 bg-[#070c16] p-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-[10.5px] font-medium text-slate-400">已固化手机设备 ({phoneSealsList.length})</span>
+                {row.provider === 'gmail' && (
+                  <a
+                    href="https://myaccount.google.com/device-activity"
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-0.5 text-[10px] font-medium text-cyan-400 hover:underline"
+                    title="在浏览器打开 Google 官方「您的设备」列表核对真实登记情况"
+                  >
+                    核对 Google 设备 <ExternalLink className="h-2.5 w-2.5" />
+                  </a>
+                )}
+              </div>
+              {phoneSealsList.length === 0 ? (
+                <div className="text-[11px] font-medium text-slate-500">尚未固化到任何手机</div>
+              ) : (
+                <div className="space-y-2">
+                  {phoneSealsList.map(([pid, pv]) => {
+                    const isGms = pv.gms_bound === true || pv.seal_tier === 'gms_system';
+                    const isCold = pv.status === 'sealed_cold';
+                    const isPromptReady = Boolean(pv.can_receive_google_prompt);
+                    const wakeKey = `${row.canonical_email}:${pid}`;
+                    const hasWarn = isGms && (pv.gmail_app_ready === false || pv.screen_lock_secure === false || pv.play_protect_blocked === true);
+                    return (
+                      <div key={pid} className="space-y-1.5 rounded-lg border border-slate-800 bg-[#0c1322] p-2">
+                        <div className="flex flex-wrap items-center justify-between gap-1.5">
+                          <div className="flex min-w-0 items-center gap-1.5">
+                            <Smartphone className={`h-3.5 w-3.5 shrink-0 ${isGms && !hasWarn ? 'text-cyan-300' : 'text-amber-300'}`} />
+                            <span className="truncate text-[11px] font-semibold text-slate-100">
+                              {pv.phone_label || pid}
+                              {pv.device_model ? ` · ${pv.device_model}` : ''}
+                            </span>
+                            <span className={`rounded px-1.5 py-0.5 text-[9.5px] font-medium ${isCold ? 'bg-slate-800 text-slate-300' : 'bg-emerald-500/15 text-emerald-300'}`}>
+                              {isCold ? '冷备 0 RAM' : '在线'}
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            disabled={wakingPhoneKey === wakeKey}
+                            onClick={() => wakePhoneForRow(row.canonical_email, pid)}
+                            className="shrink-0 rounded-md border border-cyan-500/45 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-200 hover:bg-cyan-500/25 disabled:opacity-50"
+                          >
+                            {wakingPhoneKey === wakeKey ? '唤醒中...' : (isCold ? '📲 唤醒打开' : '📲 打开设备')}
+                          </button>
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-[10px] text-slate-400">
+                          {pv.slot_id && <span>槽位: <span className="text-slate-200">{pv.slot_id}</span></span>}
+                          {pv.adb_port > 0 && <span>ADB: <span className="text-slate-200">:{pv.adb_port}</span></span>}
+                          {pv.proxy_port > 0 && <span>代理: <span className="text-emerald-300">:{pv.proxy_port}</span></span>}
+                          {pv.snapshot_mb > 0 && <span>快照: <span className="text-slate-200">{pv.snapshot_mb}MB</span></span>}
+                        </div>
+
+                        <div className="flex flex-wrap items-center gap-1 text-[9.5px]">
+                          <span className={`rounded border px-1.5 py-0.5 font-medium ${isGms ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-200' : 'border-slate-700 bg-slate-900 text-slate-300'}`}>
+                            {isGms ? 'GMS已写入' : '仅浏览器态'}
+                          </span>
+                          {pv.gmail_app_ready === false && (
+                            <span className="rounded border border-rose-500/40 bg-rose-500/10 px-1.5 py-0.5 text-rose-200">
+                              {pv.play_protect_blocked ? 'Gmail被Play Protect拦截' : 'Gmail App未安装'}
+                            </span>
+                          )}
+                          {pv.gmail_app_ready === true && (
+                            <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-200">
+                              Gmail App已就绪
+                            </span>
+                          )}
+                          {pv.screen_lock_secure === false && isGms && (
+                            <span className="rounded border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-amber-200">
+                              未设锁屏
+                            </span>
+                          )}
+                          {pv.cookie_count > 0 && (
+                            <span className="rounded border border-slate-700 bg-slate-900/90 px-1.5 py-0.5 text-slate-300">
+                              Chrome {pv.cookie_count} Cookie
+                            </span>
+                          )}
+                          {pv.chrome_myaccount_cookie === false && pv.chrome_injected && (
+                            <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-amber-200">
+                              myaccount未登录
+                            </span>
+                          )}
+                        </div>
+
+                        {isGms && !isPromptReady && (
+                          <div className="text-[10px] leading-snug text-amber-200/85">
+                            提示：若账号已绑定真机（如手机/平板），Google 默认优先把数字弹窗发给真机；建议搭配 2FA 动态码或接入真机。
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          </div>
+
+          {/* Compact OTP / 2FA Strip */}
+          <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800/90 bg-[#070c16] text-xs">
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <span className="text-[11px] text-slate-400">收码通道</span>
+              <span className={`truncate text-[11px] font-medium ${otpCaps.ready ? 'text-emerald-300' : 'text-slate-400'}`}>
+                {otpCaps.ready ? (otpCaps.label || otpCaps.hint || '可直收验证码') : (otpCaps.hint || '待配置')}
+              </span>
+            </div>
+            <div className="flex items-center justify-between gap-2 px-3 py-2">
+              <span className="text-[11px] text-slate-400">2FA 实时动态码</span>
+              {liveTotp ? (
+                <button
+                  type="button"
+                  onClick={() => copyValue(`totp:${row.canonical_email}`, liveTotp.code, '2FA 验证码')}
+                  className="inline-flex items-center gap-1.5 font-mono text-xs font-bold text-cyan-300 hover:underline"
+                >
+                  <span>{fmtTotp(liveTotp.code)}</span>
+                  <span className="font-normal text-slate-500">{liveTotp.rem}s</span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => openEmailDrawer(row, { focusSection: 'edit' })}
+                  className="text-[11px] font-medium text-cyan-400 hover:underline"
+                >
+                  未配置 · 去补充
+                </button>
+              )}
+            </div>
+            {row.last_mail_fetch?.latest_code && (
+              <div className="flex items-center justify-between gap-2 px-3 py-2">
+                <span className="text-[11px] text-slate-400">最近邮件验证码</span>
+                <button
+                  type="button"
+                  onClick={() => copyValue(`lcode:${row.canonical_email}`, row.last_mail_fetch.latest_code, '邮件验证码')}
+                  className="rounded-md border border-cyan-500/35 bg-cyan-500/15 px-2 py-0.5 font-mono text-[11px] font-semibold text-cyan-200"
+                >
+                  {row.last_mail_fetch.latest_code} · 复制
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
-        {/* Gmail Persistent Keepalive & Multi-Source Sync Bar */}
-        <div className="rounded-xl border border-emerald-500/25 bg-[#090d16] p-3 space-y-2.5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex flex-wrap items-center gap-2 text-xs">
-              <span className="inline-flex items-center gap-1.5 font-semibold text-emerald-200">
-                <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" /> 账号管家 · 自动采集、永久固化与全平台导入
-              </span>
-              <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-200 tabular-nums">
-                在线保持 {gmailSummary.logged_in || 0}
-              </span>
-              <span className="rounded border border-emerald-400/45 bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-200 tabular-nums">
-                🔒 已永久固化 {gmailSummary.sealed || 0}
-              </span>
-              {(gmailSummary.sealed_7d_total || 0) > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScopeFilter('all');
-                    setProviderFilter('gmail');
-                    setCapFilter(capFilter === 'gmail_sealed_7d' ? 'all' : 'gmail_sealed_7d');
-                  }}
-                  className="rounded border border-cyan-400/45 bg-cyan-500/15 px-2 py-0.5 text-[11px] text-cyan-100 hover:bg-cyan-500/25 tabular-nums"
-                  title="管家 7 天记忆账本：近 7 天内已永久固化过的全部 Gmail 账号（点击筛选）"
-                >
-                  📅 7天已固化 {gmailSummary.sealed_7d_total}
-                </button>
-              )}
-              {(gmailSummary.dropped_7d_count || 0) > 0 ? (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScopeFilter('all');
-                    setProviderFilter('gmail');
-                    setCapFilter(capFilter === 'gmail_dropped_7d' ? 'all' : 'gmail_dropped_7d');
-                  }}
-                  className="rounded border border-rose-500/65 bg-rose-500/20 px-2 py-0.5 text-[11px] font-semibold text-rose-100 hover:bg-rose-500/30 tabular-nums"
-                  title={`近 7 天曾固化但掉线的账号：${(gmailSummary.dropped_7d_emails || []).join(', ')}`}
-                >
-                  ⚠️ 7天掉固化 {gmailSummary.dropped_7d_count} →
-                </button>
-              ) : (gmailSummary.sealed_7d_total || 0) > 0 ? (
-                <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[11px] text-emerald-300 tabular-nums">
-                  ✅ 7天零掉固化
-                </span>
-              ) : null}
-              {(gmailSummary.staged || 0) > 0 && (
-                <span className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200 tabular-nums">
-                  🟡 待固化 {gmailSummary.staged}
-                </span>
-              )}
-              <span className="rounded border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[11px] text-cyan-200 tabular-nums">
-                可同步/待刷新 {(gmailSummary.seed_available || 0) + (gmailSummary.needs_refresh || 0)}
-              </span>
-              <span className="rounded border border-amber-500/35 bg-amber-500/10 px-2 py-0.5 text-[11px] text-amber-200 tabular-nums">
-                可账密自动登录 {gmailSummary.ready_auto_login || 0}
-              </span>
-              {(gmailSummary.needs_manual_login || 0) + (gmailSummary.logged_out || 0) + (gmailSummary.error || 0) > 0 && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setScopeFilter('all');
-                    setProviderFilter('gmail');
-                    setCapFilter('gmail_need_manual');
-                  }}
-                  className="rounded border border-rose-500/40 bg-rose-500/15 px-2 py-0.5 text-[11px] text-rose-200 hover:bg-rose-500/25 tabular-nums"
-                >
-                  需人工/重登 {(gmailSummary.needs_manual_login || 0) + (gmailSummary.logged_out || 0) + (gmailSummary.error || 0)} →
-                </button>
-              )}
-              {keepaliveConfig?.last_tick_at > 0 && (
-                <span className="text-[11px] text-slate-500">
-                  上次自动巡检: {fmtAgo(keepaliveConfig.last_tick_at)}
-                </span>
-              )}
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <ActionBtn
-                variant="success"
-                onClick={batchHarvestThinkbookChrome}
-                loading={gmailBatch.batchHarvesting || sealJobs.some((j) => j.mode === 'thinkbook_batch' && j.status === 'running')}
-                title="读取 ThinkBook 本机 Chrome 所有已登录的 Google 账号及 Web Cookie（优先本机 :8046 直连，回退 DSH 压缩通道），自动保留服务端已在线的永久固化主会话，下方实时输出执行日志"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> 扫描 ThinkBook Chrome
-              </ActionBtn>
-
-              <ActionBtn
-                variant="success"
-                onClick={() =>
-                  setAddEmailModal({
-                    open: true,
-                    email: '',
-                    password: '',
-                    email_password: '',
-                    cursor_password: '',
-                    totp_secret: '',
-                    app_password: '',
-                    imap_host: '',
-                    imap_port: '993',
-                    recovery_email: '',
-                    recovery_sms: '',
-                    note: '',
-                    batchText: '',
-                    saving: false,
-                  })
-                }
-                title="新增任意邮箱（Gmail / Outlook / iCloud / 自定义域名）并保存密码、2FA、IMAP 与备注到总账，不强制立即拉起浏览器"
-              >
-                <Plus className="h-3.5 w-3.5" /> 新增邮箱
-              </ActionBtn>
-
-              <ActionBtn
-                variant="success"
-                onClick={() => setQuickSealModal({ open: true, email: '', password: '', totpSecret: '', recoveryEmail: '', batchText: '' })}
-                title="直接填写或批量粘贴 Gmail 邮箱 + 密码 + 2FA 密钥，立即自动登录并永久固化"
-              >
-                <KeyRound className="h-3.5 w-3.5" /> Gmail 账密2FA登录固化
-              </ActionBtn>
-
-              <ActionBtn
-                variant="primary"
-                onClick={() => onboardAllGooglePlatforms(null, { forceRetry: true, interactiveHandoff: true })}
-                loading={sealJobs.some((j) => j.mode === 'platform_onboard' && j.status === 'running')}
-                title="严格仅使用「已永久固化」的 Gmail 账号自动登录全部 8 个平台；遇到 Cloudflare/hCaptcha/2FA/OAuth 确认自动拉起 :98 远程桌面供人工操作，实时及完成后输出每个平台的成功与失败账号明细"
-              >
-                <Globe className="h-3.5 w-3.5" /> 已固化号登录全平台
-              </ActionBtn>
-
-              <ActionBtn
-                onClick={() => {
-                  if (onboardMatrix.open) {
-                    setOnboardMatrix((p) => ({ ...p, open: false }));
-                  } else {
-                    loadOnboardMatrix({ openPanel: true });
-                  }
-                }}
-                loading={onboardMatrix.loading}
-                title="查看当前所有已永久固化 Gmail 在 8 个平台的成功账号、失败账号与原因汇总，支持按平台或单账号一键拉起远程桌面补登"
-              >
-                <Layers className="h-3.5 w-3.5" /> 全平台入池汇总
-              </ActionBtn>
-
-              <ActionBtn
-                variant="primary"
-                onClick={() => sealAndSyncGmails(null, { verifyOnline: true })}
-                loading={gmailBatch.sealingAll || sealJobs.some((j) => j.mode === 'seal_and_sync' && j.status === 'running' && (!j._target_emails || j._target_emails.length !== 1))}
-                title="清理 4 池里的匿名 NID 空壳 Cookie，校验并永久固化全部有效 Gmail 到 Master Vault（v10 明文包 + 存活代理端口 + 4 池同步），下方输出实时日志"
-              >
-                <Lock className="h-3.5 w-3.5" /> 全部固化并同步 4 池
-              </ActionBtn>
-
-              <ActionBtn
-                variant="primary"
-                onClick={() => runBatchGmailKeepalive({ onlyStale: false })}
-                loading={gmailBatch.running}
-                title="对全部 Gmail 持久化目录发起保活探测（含自动账密/2FA 登录兜底），保持收件箱长期在线"
-              >
-                <ShieldCheck className="h-3.5 w-3.5" /> 全员保活 Gmail
-              </ActionBtn>
-
-              <ActionBtn
-                variant="primary"
-                onClick={runAccountSteward}
-                loading={sealJobs.some((j) => j.mode === 'account_steward' && j.status === 'running')}
-                title="立即运行账号管家：同步 4 池会话 + 采集 ThinkBook 与雷神本机 Chrome + HTTP 秒固化有效待固化 Gmail + 自动将已固化 Gmail 导入各平台（遇人机/手机确认安全停等）"
-              >
-                <Sparkles className="h-3.5 w-3.5" /> 立即运行管家巡检
-              </ActionBtn>
-
-              <ActionBtn
-                onClick={() => setShowMoreGmailTools((v) => !v)}
-                title="展开或收起低频维护选项（仅同步池 Cookie、仅补齐未登录）"
-              >
-                {showMoreGmailTools ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />} 更多工具
-              </ActionBtn>
-            </div>
-          </div>
-
-          {/* Always-visible Account Steward Automation Rules */}
-          <div className="flex flex-wrap items-center gap-2 rounded-lg border border-emerald-500/25 bg-[#0d1422] px-3 py-2 text-[11px]">
-            <span className="font-semibold text-emerald-300">🤖 定时管家策略:</span>
-            <label
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1 text-slate-200 cursor-pointer"
-              title="开启后服务器将按设定间隔后台自动执行采集、固化、保活与全平台导入"
-            >
-              <input
-                type="checkbox"
-                checked={Boolean(keepaliveConfig.enabled)}
-                disabled={gmailBatch.savingCfg}
-                onChange={(e) => saveKeepaliveConfig({ enabled: e.target.checked })}
-                className="rounded border-slate-600 bg-slate-900 accent-emerald-500"
-              />
-              <span>定时执行</span>
-            </label>
-
-            <select
-              value={String(keepaliveConfig.interval_min || 30)}
-              disabled={gmailBatch.savingCfg}
-              onChange={(e) => saveKeepaliveConfig({ interval_min: Number(e.target.value) })}
-              className="rounded-lg border border-slate-700 bg-[#090d16] px-2 py-1 text-slate-200 focus:border-cyan-500 focus:outline-none"
-              title="设定定时管家的自动巡检周期"
-            >
-              <option value="5">每 5 分钟</option>
-              <option value="15">每 15 分钟</option>
-              <option value="30">每 30 分钟</option>
-              <option value="60">每 1 小时</option>
-              <option value="180">每 3 小时</option>
-            </select>
-
-            <label
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1 text-slate-300 cursor-pointer"
-              title="定期通过 DSH 抽取 ThinkBook 本机 Chrome 已登录 Google 账号（跳过已永久固化）"
-            >
-              <input
-                type="checkbox"
-                checked={keepaliveConfig.auto_harvest_thinkbook !== false}
-                disabled={gmailBatch.savingCfg}
-                onChange={(e) => saveKeepaliveConfig({ auto_harvest_thinkbook: e.target.checked })}
-                className="rounded border-slate-600 bg-slate-900 accent-emerald-500"
-              />
-              <span>采集 ThinkBook Chrome</span>
-            </label>
-
-            <label
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1 text-slate-300 cursor-pointer"
-              title="定期自动扫描雷神服务器本机 Chrome 多轮廓中的已登录 Google 账号"
-            >
-              <input
-                type="checkbox"
-                checked={keepaliveConfig.auto_harvest_local_chrome !== false}
-                disabled={gmailBatch.savingCfg}
-                onChange={(e) => saveKeepaliveConfig({ auto_harvest_local_chrome: e.target.checked })}
-                className="rounded border-slate-600 bg-slate-900 accent-emerald-500"
-              />
-              <span>采集雷神本机 Chrome</span>
-            </label>
-
-            <label
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1 text-slate-300 cursor-pointer"
-              title="对识别出的待固化账号优先走零浏览器 HTTP 校验，有效会话直接升格为已永久固化；有账密/2FA 则自动补登"
-            >
-              <input
-                type="checkbox"
-                checked={keepaliveConfig.auto_seal_staged !== false}
-                disabled={gmailBatch.savingCfg}
-                onChange={(e) => saveKeepaliveConfig({ auto_seal_staged: e.target.checked })}
-                className="rounded border-slate-600 bg-slate-900 accent-amber-500"
-              />
-              <span>自动固化待完成账号</span>
-            </label>
-
-            <label
-              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-800 bg-[#090d16] px-2.5 py-1 text-slate-300 cursor-pointer"
-              title="已永久固化的 Gmail 账号自动派发登录并导入全部支持的 AI 平台账号池"
-            >
-              <input
-                type="checkbox"
-                checked={keepaliveConfig.auto_onboard_platforms !== false}
-                disabled={gmailBatch.savingCfg}
-                onChange={(e) => saveKeepaliveConfig({ auto_onboard_platforms: e.target.checked })}
-                className="rounded border-slate-600 bg-slate-900 accent-cyan-500"
-              />
-              <span>已固化自动导入全平台</span>
-            </label>
-          </div>
-
-          <div className="rounded-lg border border-emerald-500/20 bg-[#070b13] px-3 py-2 text-[10px] text-slate-300 space-y-1.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <span className="font-semibold text-emerald-300">🛡️ 永不掉固化 & 人机双端零连坐护盾：</span>
-                <span className="rounded border border-emerald-500/30 bg-emerald-500/10 px-1.5 py-0.5 text-emerald-200">1. 同国IP锁+代理时区指纹对齐</span>
-                <span className="rounded border border-cyan-500/30 bg-cyan-500/10 px-1.5 py-0.5 text-cyan-200">2. 12h真实浏览器轮换+人机并发礼让</span>
-                <span className="rounded border border-amber-500/30 bg-amber-500/10 px-1.5 py-0.5 text-amber-200">3. 无头OAuth风控熔断</span>
-                <span className="rounded border border-teal-500/35 bg-teal-500/10 px-1.5 py-0.5 text-teal-200">
-                  4. 独立SID脱钩 {dropInv.data?.coexistence_stats ? `${dropInv.data.coexistence_stats.independent_sid_count}/${dropInv.data.coexistence_stats.sealed_active_count}` : '已开启'} (防本地退登连坐)
-                </span>
-                <span className="rounded border border-indigo-500/35 bg-indigo-500/10 px-1.5 py-0.5 text-indigo-200">
-                  5. 改密新旧双存 + ThinkBook免密回采
-                </span>
-                <span className="rounded border border-violet-500/30 bg-violet-500/10 px-1.5 py-0.5 text-violet-200">
-                  6. IMAP应用密码直通 {dropInv.data?.coexistence_stats ? `(${dropInv.data.coexistence_stats.app_password_count}个)` : ''}
-                </span>
-              </div>
-              <div className="flex flex-wrap items-center gap-1.5">
-                {(dropInv.data?.coexistence_stats?.shared_sid_count || 0) > 0 && (
-                  <ActionBtn
-                    size="xs"
-                    variant="default"
-                    loading={sealJobs.some((j) => j.mode === 'account_steward' && j.status === 'running')}
-                    onClick={() => runDecoupleSharedSessions()}
-                    title="对从本地 Chrome 导入的共享 SID 账号在隔离沙箱静默签发服务端独立 SID（失败自动丢弃沙箱，原在线会话零风险；成功后本地点退出登录也不影响服务器）"
-                  >
-                    🔗 无损脱钩共享SID ({dropInv.data.coexistence_stats.shared_decouple_ready_count || dropInv.data.coexistence_stats.shared_sid_count})
-                  </ActionBtn>
-                )}
-                {(dropInv.data?.supplemented_emails || []).length > 0 && (
-                  <span className="text-emerald-300">
-                    🔄 已自动替补: {(dropInv.data.supplemented_emails || []).slice(-3).join(', ')}
-                  </span>
-                )}
-              </div>
-            </div>
-          </div>
-
-          {(gmailSummary.dropped_7d_count || 0) > 0 && (
-            <div className="rounded-lg border border-rose-500/45 bg-rose-950/25 px-3 py-2.5 text-[11px] space-y-2">
+        {/* Prominent Module 2: 关联账号池 (Bold Section Header + Real Official Platform Logos!) */}
+        {(() => {
+          const okBindingsCnt = bindings.filter((b) => b.group !== 'invalid' && b.group !== 'limited').length;
+          const badBindingsCnt = bindings.filter((b) => b.group === 'invalid').length;
+          return (
+            <div className="space-y-2.5 rounded-2xl border border-slate-700/80 bg-[#090f1d] p-3.5 shadow-inner">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex flex-wrap items-center gap-2 text-rose-100">
-                  <AlertTriangle className="h-3.5 w-3.5 text-rose-400 shrink-0" />
-                  <span className="font-semibold">
-                    7天固化保护告警 & 根因调查工单：近 7 天累计固化 {gmailSummary.sealed_7d_total || 0} 个，当前在线保持 {gmailSummary.sealed_7d_active ?? gmailSummary.sealed ?? 0} 个，检测到 {gmailSummary.dropped_7d_count} 个掉出固化
+                <div className="flex items-center gap-2">
+                  <span className="flex h-6 w-6 items-center justify-center rounded-lg border border-cyan-500/35 bg-cyan-500/15 text-cyan-300">
+                    <Layers className="h-3.5 w-3.5" />
                   </span>
+                  <span className="text-[13px] font-bold tracking-tight text-slate-50">关联账号池</span>
+                  <span className="rounded-full bg-slate-800 px-2 py-0.5 font-mono text-[10.5px] font-semibold text-slate-200">
+                    {bindings.length}
+                  </span>
+                  {okBindingsCnt > 0 && (
+                    <span className="rounded-full bg-emerald-500/15 px-1.5 py-0.5 text-[10px] font-medium text-emerald-300">
+                      {okBindingsCnt} 正常
+                    </span>
+                  )}
+                  {badBindingsCnt > 0 && (
+                    <span className="rounded-full bg-rose-500/15 px-1.5 py-0.5 text-[10px] font-medium text-rose-300">
+                      {badBindingsCnt} 异常
+                    </span>
+                  )}
                 </div>
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <ActionBtn
-                    size="xs"
-                    variant="default"
-                    loading={dropInv.loading}
-                    onClick={() => {
-                      const nextOpen = !dropInv.open;
-                      setDropInv((p) => ({ ...p, open: nextOpen }));
-                      if (nextOpen) loadDropInvestigations();
-                    }}
+                {row.provider === 'gmail' && isSealed && (
+                  <button
+                    type="button"
+                    onClick={() => onboardAllGooglePlatforms([row.canonical_email], { forceRetry: true, interactiveHandoff: true })}
+                    className="inline-flex items-center gap-1 rounded-full border border-cyan-500/45 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 transition hover:bg-cyan-500/25"
                   >
-                    <Search className="h-3 w-3" /> {dropInv.open ? '收起根因调查' : '展开根因调查'}
-                  </ActionBtn>
-                  <ActionBtn
-                    size="xs"
-                    variant="default"
-                    onClick={() => {
-                      setScopeFilter('all');
-                      setProviderFilter('gmail');
-                      setCapFilter(capFilter === 'gmail_dropped_7d' ? 'all' : 'gmail_dropped_7d');
-                    }}
-                  >
-                    {capFilter === 'gmail_dropped_7d' ? '显示全部邮箱' : `仅看掉固化 (${gmailSummary.dropped_7d_count})`}
-                  </ActionBtn>
-                  <ActionBtn
-                    size="xs"
-                    variant="success"
-                    loading={sealJobs.some((j) => j.mode === 'account_steward' && j.status === 'running')}
-                    onClick={() => runDropAutoHeal(gmailSummary.dropped_7d_emails || [])}
-                    title="对具备账密+2FA的掉线号执行受控同国代理自动重登；若仍缺口则自动晋升待固化备用库存补充入池"
-                  >
-                    <Sparkles className="h-3 w-3" /> ⚡ 自动自愈 + 备用号替补
-                  </ActionBtn>
-                  <ActionBtn
-                    size="xs"
-                    variant="primary"
-                    onClick={() => sealAndSyncGmails(gmailSummary.dropped_7d_emails || [], { verifyOnline: true })}
-                    title="按顺序在远程桌面 (:98) 打开并重新验证/固化全部 7 天内掉线账号（自动预填密码/2FA）"
-                  >
-                    <Monitor className="h-3 w-3" /> 🖥 批量接入 :98 恢复 ({gmailSummary.dropped_7d_count})
-                  </ActionBtn>
-                </div>
+                    <Globe className="h-3 w-3" /> 登录全平台
+                  </button>
+                )}
               </div>
 
-              {dropInv.open && Array.isArray(dropInv.data?.active_investigations) && dropInv.data.active_investigations.length > 0 ? (
-                <div className="grid grid-cols-1 gap-2 lg:grid-cols-2">
-                  {dropInv.data.active_investigations.map((inv) => (
-                    <div key={inv.email} className="rounded-lg border border-rose-500/35 bg-[#090d16] p-2.5 space-y-1.5">
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
-                          <span className="font-mono font-semibold text-rose-100">{inv.email}</span>
-                          <span className="rounded border border-amber-500/45 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-200">
-                            {inv.root_cause_label || 'Google 会话需重验'}
+              {bindings.length > 0 ? (
+                <div className="divide-y divide-slate-800/80 overflow-hidden rounded-xl border border-slate-800/90 bg-[#070b14] text-xs">
+                  {bindings.map((b, idx) => {
+                    const stLabel = b.active
+                      ? '当前'
+                      : b.group === 'invalid'
+                        ? (b.status === 'missing_token' ? '缺令牌' : b.status === 'restricted_403' ? '403受限' : '需重登')
+                        : b.group === 'limited'
+                          ? '冷却中'
+                          : '正常';
+                    return (
+                      <button
+                        key={`${b.pool}:${b.account}:${idx}`}
+                        type="button"
+                        onClick={() => onSwitchPool && onSwitchPool(b.pool)}
+                        title={`前往 ${b.pool_label} (${b.account}) · 原始状态: ${b.status || 'ok'}`}
+                        className="flex w-full items-center justify-between gap-2.5 px-3 py-2.5 text-left transition hover:bg-slate-800/55"
+                      >
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <span className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg border border-slate-700/80 bg-[#0c1322]">
+                            <PlatformLogo id={b.pool} size="sm" />
                           </span>
-                          {inv.pinned_proxy_port > 0 && (
-                            <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 font-mono text-[10px] text-slate-300" title={inv.proxy_node}>
-                              :{inv.pinned_proxy_port}{inv.original_country ? ` (${inv.original_country}锁)` : ''}
-                            </span>
-                          )}
-                          <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-300">
-                            {inv.has_password ? '有密码' : '缺密码'} · {inv.has_totp ? '有2FA' : '无2FA'}
-                          </span>
+                          <div className="min-w-0">
+                            <div className="truncate text-[12px] font-semibold text-slate-100">{b.pool_label}</div>
+                            <div className="truncate font-mono text-[10.5px] text-slate-400">{b.account}</div>
+                          </div>
                         </div>
-                        <div className="flex items-center gap-1">
-                          {inv.has_password && (
-                            <ActionBtn
-                              size="xs"
-                              variant="default"
-                              onClick={() => runDropAutoHeal([inv.email])}
-                              title="对此账号单独尝试一次后台同国代理账密+2FA自动重登"
-                            >
-                              自动自愈
-                            </ActionBtn>
-                          )}
-                          <ActionBtn
-                            size="xs"
-                            variant="primary"
-                            onClick={() => sealAndSyncGmails([inv.email], { verifyOnline: true })}
-                            title="立即弹出 :98 远程桌面画面，自动填好已存密码/2FA，您点一下人机/确认即永久恢复"
-                          >
-                            <Monitor className="h-3 w-3" /> 接入:98恢复
-                          </ActionBtn>
-                        </div>
-                      </div>
-                      <div className="text-[10px] text-slate-300 leading-relaxed">
-                        <span className="text-rose-300 font-medium">取证诊断：</span>{inv.diagnosis}
-                      </div>
-                      {Array.isArray(inv.risk_platforms) && inv.risk_platforms.length > 0 && (
-                        <div className="text-[10px] text-amber-200/90">
-                          关联触发平台：{inv.risk_platforms.join(' · ')}
-                        </div>
-                      )}
-                      {inv.auto_heal_last_at > 0 && (
-                        <div className="text-[10px] text-cyan-200/90">
-                          最近自动自愈 ({fmtAgo(inv.auto_heal_last_at)})：{inv.auto_heal_status === 'blocked_human_challenge' ? '停在 Google 人机/扫码确认，已保护性熔断等待 :98 人工点一次' : (inv.auto_heal_detail || inv.auto_heal_status)}
-                        </div>
-                      )}
-                      <div className="text-[10px] text-emerald-300/95">
-                        👉 建议处理：{inv.recommended_action}
-                      </div>
-                    </div>
-                  ))}
+                        <span
+                          className={`shrink-0 rounded-full border px-2 py-0.5 text-[10.5px] font-semibold ${
+                            b.active
+                              ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
+                              : b.group === 'invalid'
+                                ? 'border-rose-500/40 bg-rose-500/12 text-rose-200'
+                                : b.group === 'limited'
+                                  ? 'border-amber-500/40 bg-amber-500/12 text-amber-200'
+                                  : 'border-emerald-500/35 bg-emerald-500/12 text-emerald-200'
+                          }`}
+                        >
+                          {stLabel}
+                        </span>
+                      </button>
+                    );
+                  })}
                 </div>
               ) : (
-                <div className="flex flex-wrap gap-1.5">
-                  {(gmailSummary.dropped_7d_items || []).map((it) => (
-                    <button
-                      key={it.email}
-                      type="button"
-                      onClick={() => sealAndSyncGmails([it.email], { verifyOnline: true })}
-                      className="inline-flex items-center gap-1 rounded border border-rose-500/40 bg-[#0c101b] px-2 py-0.5 text-[10px] text-rose-200 hover:border-amber-400/70 hover:text-amber-100 transition"
-                      title={`上次固化: ${it.last_sealed_at ? fmtAgo(it.last_sealed_at) : '7天内'} · 原因: ${it.drop_reason || 'Google 后端会话过期/需在 :98 点一次确认'}（点击立即弹出远程桌面重固化）`}
-                    >
-                      <span>⚠️ {it.email}</span>
-                      {it.last_sealed_at > 0 && <span className="text-slate-400">({fmtAgo(it.last_sealed_at)}固化)</span>}
-                      <span className="text-cyan-300 font-medium">接入:98重固化→</span>
-                    </button>
-                  ))}
+                <div className="rounded-xl border border-dashed border-slate-800 bg-[#070b14] px-3.5 py-4 text-center text-[11px] text-slate-500">
+                  暂未绑定任何账号池（冷备库存）
                 </div>
               )}
             </div>
+          );
+        })()}
+      </div>
+    );
+  }
+
+  return (
+    <div className="space-y-4">
+      {/* 1. Unified iOS Navigation Bar */}
+      <header ref={iosPopoverRef} className="relative flex flex-wrap items-center justify-between gap-3">
+        <div className="flex min-w-0 items-center gap-2.5">
+          {onGoHome && (
+            <button
+              type="button"
+              onClick={onGoHome}
+              className="inline-flex shrink-0 items-center gap-0.5 text-sm font-medium text-cyan-400 transition hover:text-cyan-300"
+            >
+              <ChevronLeft className="h-4 w-4" />
+              <span>账号池</span>
+            </button>
           )}
+          <h1 className="truncate text-xl font-bold tracking-tight text-slate-50 sm:text-2xl">
+            邮箱保险库
+          </h1>
+          <span className="hidden items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10.5px] font-medium text-emerald-300 sm:inline-flex">
+            <Lock className="h-3 w-3" /> 核心底座
+          </span>
+        </div>
 
-          {showMoreGmailTools && (
-            <div className="flex flex-wrap items-center gap-2 rounded-lg border border-slate-800/90 bg-[#0d1320] px-3 py-2">
-              <ActionBtn
-                onClick={syncGmailProfilesOnly}
-                loading={gmailBatch.syncing}
-                title="把 Gemini Web / Google AI Mode / ChatGPT Web 已有目录 Cookie 反向同步到 Gmail 持久化配置（仅同步文件，不启动浏览器）"
-              >
-                <Layers className="h-3.5 w-3.5" /> 同步池 Cookie
-              </ActionBtn>
+        <div className="flex shrink-0 items-center gap-2">
+          {/* [+] Add / Import / Harvest Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setIosPopover((v) => (v === 'add' ? null : 'add'))}
+              title="新增或采集邮箱"
+              className={`flex h-9 w-9 items-center justify-center rounded-full border transition ${
+                iosPopover === 'add'
+                  ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                  : 'border-slate-700/80 bg-[#151e33] text-cyan-400 hover:bg-[#1b2742]'
+              }`}
+            >
+              <Plus className="h-4 w-4" />
+            </button>
+            {iosPopover === 'add' && (
+              <div className="absolute right-0 top-full z-40 mt-2 w-60 divide-y divide-slate-800/80 overflow-hidden rounded-2xl border border-slate-700/90 bg-[#101829]/95 text-xs shadow-2xl backdrop-blur-xl">
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); batchHarvestThinkbookChrome(); }}
+                  className="flex w-full items-center justify-between px-4 py-2.5 text-left font-medium text-slate-100 hover:bg-slate-800/80"
+                >
+                  <span className="inline-flex items-center gap-2"><Sparkles className="h-3.5 w-3.5 text-emerald-300" /> 扫描 ThinkBook Chrome</span>
+                  <span className="text-[10px] text-cyan-300">推荐</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); openAddEmailModal(); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-100 hover:bg-slate-800/80"
+                >
+                  <Plus className="h-3.5 w-3.5 text-cyan-300" /> 新增邮箱到总账
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); setQuickSealModal({ open: true, email: '', password: '', totpSecret: '', recoveryEmail: '', batchText: '' }); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-100 hover:bg-slate-800/80"
+                >
+                  <KeyRound className="h-3.5 w-3.5 text-amber-300" /> Gmail 账密 2FA 登录固化
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); onboardAllGooglePlatforms(null, { forceRetry: true, interactiveHandoff: true }); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <Globe className="h-3.5 w-3.5 text-cyan-300" /> 已固化号登录全平台
+                </button>
+              </div>
+            )}
+          </div>
 
-              <ActionBtn
-                variant="success"
-                onClick={() => runBatchGmailKeepalive({ onlyStale: true })}
-                loading={gmailBatch.running}
-                title="仅对当前未在线/已过期的 Gmail 尝试复用 Cookie + 账密/2FA 自动重登，不碰已在线账号"
-              >
-                <Play className="h-3.5 w-3.5" /> 一键补齐未登录
-              </ActionBtn>
+          {/* [↻] Refresh */}
+          <button
+            type="button"
+            disabled={loading || refreshing}
+            onClick={() => loadDirectory({ silent: false })}
+            title="刷新全量邮箱状态"
+            className="flex h-9 w-9 items-center justify-center rounded-full border border-slate-700/80 bg-[#151e33] text-slate-200 transition hover:bg-[#1b2742] disabled:opacity-60"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${(loading || refreshing) ? 'animate-spin text-cyan-300' : ''}`} />
+          </button>
+
+          {/* [•••] Secondary Steward Ops Popover */}
+          <div className="relative">
+            <button
+              type="button"
+              onClick={() => setIosPopover((v) => (v === 'more' ? null : 'more'))}
+              title="更多管家工具"
+              className={`flex h-9 w-9 items-center justify-center rounded-full border transition ${
+                iosPopover === 'more'
+                  ? 'border-cyan-400/70 bg-cyan-500/20 text-cyan-200'
+                  : 'border-slate-700/80 bg-[#151e33] text-slate-200 hover:bg-[#1b2742]'
+              }`}
+            >
+              <MoreHorizontal className="h-4 w-4" />
+            </button>
+            {iosPopover === 'more' && (
+              <div className="absolute right-0 top-full z-40 mt-2 w-60 divide-y divide-slate-800/80 overflow-hidden rounded-2xl border border-slate-700/90 bg-[#101829]/95 text-xs shadow-2xl backdrop-blur-xl">
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); setStewardModalOpen(true); }}
+                  className="flex w-full items-center justify-between px-4 py-2.5 text-left font-medium text-slate-100 hover:bg-slate-800/80"
+                >
+                  <span className="inline-flex items-center gap-2"><Shield className="h-3.5 w-3.5 text-emerald-300" /> 管家策略与 6 重护盾</span>
+                  <span className={`text-[10px] ${keepaliveConfig.enabled ? 'text-emerald-300' : 'text-slate-500'}`}>
+                    {keepaliveConfig.enabled ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); runBatchGmailKeepalive({ onlyStale: false }); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-300" /> 全员保活 Gmail
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); runBatchGmailKeepalive({ onlyStale: true }); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <Play className="h-3.5 w-3.5 text-cyan-300" /> 一键补齐未登录
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); sealAndSyncGmails(null, { verifyOnline: true }); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <Lock className="h-3.5 w-3.5 text-cyan-300" /> 全部固化并同步 4 池
+                </button>
+                <button
+                  type="button"
+                  onClick={() => { setIosPopover(null); syncGmailProfilesOnly(); }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <Layers className="h-3.5 w-3.5 text-slate-300" /> 同步池 Cookie
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIosPopover(null);
+                    if (onboardMatrix.open) setOnboardMatrix((p) => ({ ...p, open: false }));
+                    else loadOnboardMatrix({ openPanel: true });
+                  }}
+                  className="flex w-full items-center gap-2 px-4 py-2.5 text-left text-slate-200 hover:bg-slate-800/80"
+                >
+                  <Layers className="h-3.5 w-3.5 text-amber-300" /> 全平台入池汇总
+                </button>
+                {sharedSidCount > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => { setIosPopover(null); runDecoupleSharedSessions(); }}
+                    className="flex w-full items-center justify-between px-4 py-2.5 text-left text-amber-200 hover:bg-slate-800/80"
+                  >
+                    <span>无损脱钩共享 SID</span>
+                    <span className="font-mono text-[10px]">{sharedDecoupleCount}</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+
+          {/* SINGLE Primary Action */}
+          <button
+            type="button"
+            disabled={isStewardRunning}
+            onClick={runAccountSteward}
+            title="立即运行账号管家：采集 + 秒固化 + 保活 + 自动导入各平台"
+            className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 shadow-sm transition hover:bg-cyan-400 disabled:opacity-60"
+          >
+            <Sparkles className={`h-3.5 w-3.5 ${isStewardRunning ? 'animate-pulse' : ''}`} />
+            {isStewardRunning ? '巡检中...' : '运行巡检'}
+          </button>
+        </div>
+      </header>
+
+      {/* 2. Compact 4-Card Apple Wallet KPI Strip + 1-Line Steward Status */}
+      <section className="space-y-3 rounded-[24px] border border-slate-800/90 bg-[#0d1322] p-3.5 shadow-lg">
+        <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+          <button
+            type="button"
+            onClick={() => {
+              setScopeFilter('all');
+              setProviderFilter('gmail');
+              setCapFilter((cur) => (cur === 'gmail_sealed' ? 'all' : 'gmail_sealed'));
+            }}
+            className={`rounded-2xl border px-3.5 py-2.5 text-left transition ${
+              capFilter === 'gmail_sealed'
+                ? 'border-emerald-500/55 bg-emerald-950/25 shadow-sm'
+                : 'border-slate-800/80 bg-[#080d18] hover:bg-slate-800/45'
+            }`}
+          >
+            <div className="text-xs text-slate-400">永久固化</div>
+            <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-emerald-400">
+              {gmailSummary.sealed || 0} <span className="text-sm font-normal text-slate-500">/ {gmailSummary.total || 0}</span>
             </div>
-          )}
+            <div className="truncate text-[11px] text-slate-400">Gmail 在线 {gmailSummary.logged_in || 0}</div>
+          </button>
 
+          <button
+            type="button"
+            onClick={() => {
+              if (capFilter === 'gmail_dropped_7d') {
+                setCapFilter('all');
+              } else {
+                setScopeFilter('all');
+                setProviderFilter('gmail');
+                setCapFilter('gmail_dropped_7d');
+                loadDropInvestigations();
+              }
+            }}
+            className={`rounded-2xl border px-3.5 py-2.5 text-left transition ${
+              capFilter === 'gmail_dropped_7d'
+                ? 'border-rose-500/60 bg-rose-950/30 shadow-sm'
+                : 'border-slate-800/80 bg-[#080d18] hover:bg-slate-800/45'
+            }`}
+          >
+            <div className="flex items-center justify-between gap-1 text-xs text-slate-400">
+              <span>待处理告警</span>
+              {droppedCount > 0 && <span className="h-2 w-2 animate-pulse rounded-full bg-rose-500" />}
+            </div>
+            <div className={`mt-0.5 font-mono text-xl font-bold tabular-nums ${droppedCount > 0 ? 'text-rose-400' : 'text-emerald-400'}`}>
+              {droppedCount}
+            </div>
+            <div className="truncate text-[11px] text-slate-400">
+              {droppedCount > 0 ? '7天掉固化 · 点此处理' : '7天零掉固化'}
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setScopeFilter('all');
+              setProviderFilter('all');
+              setCapFilter((cur) => (cur === 'has_2fa' ? 'all' : 'has_2fa'));
+            }}
+            className={`rounded-2xl border px-3.5 py-2.5 text-left transition ${
+              capFilter === 'has_2fa'
+                ? 'border-cyan-500/55 bg-cyan-950/25 shadow-sm'
+                : 'border-slate-800/80 bg-[#080d18] hover:bg-slate-800/45'
+            }`}
+          >
+            <div className="text-xs text-slate-400">已配 2FA</div>
+            <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-cyan-400">{summary.with_2fa || 0}</div>
+            <div className="truncate text-[11px] text-slate-400">点击筛选有动态码</div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              setScopeFilter('all');
+              setProviderFilter('all');
+              setCapFilter((cur) => (cur === 'otp_ready' ? 'all' : 'otp_ready'));
+            }}
+            className={`rounded-2xl border px-3.5 py-2.5 text-left transition ${
+              capFilter === 'otp_ready'
+                ? 'border-indigo-500/55 bg-indigo-950/25 shadow-sm'
+                : 'border-slate-800/80 bg-[#080d18] hover:bg-slate-800/45'
+            }`}
+          >
+            <div className="text-xs text-slate-400">可直收验证码</div>
+            <div className="mt-0.5 font-mono text-xl font-bold tabular-nums text-indigo-300">{summary.otp_ready || 0}</div>
+            <div className="truncate text-[11px] text-slate-400">IMAP / 网页直通</div>
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-2 px-1 text-[11.5px] text-slate-400">
+          <div className="flex min-w-0 items-center gap-2">
+            <span className={`h-2 w-2 shrink-0 rounded-full ${keepaliveConfig.enabled ? 'bg-emerald-400' : 'bg-amber-400'}`} />
+            <span className="truncate">
+              定时管家 {keepaliveConfig.enabled ? `ON（每 ${keepaliveConfig.interval_min || 30} 分钟）` : '已暂停'}
+              {keepaliveConfig?.last_tick_at > 0 ? ` · 上次巡检 ${fmtAgo(keepaliveConfig.last_tick_at)}` : ''}
+              {` · 6 重防掉护盾运行正常（${indepSidText}）`}
+              {(isThinkbookScanning || isOnboardRunning || isSealingAll) ? ' · 后台任务运行中' : ''}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStewardModalOpen(true)}
+            className="shrink-0 font-medium text-cyan-400 hover:underline"
+          >
+            策略与护盾 ›
+          </button>
+        </div>
+      </section>
+
+      {/* Active Modals & Live Job Panes (Preserved 100%) */}
+      <div className="space-y-3 empty:hidden">
           {addEmailModal.open && (
         <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
@@ -3096,6 +3729,354 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
         />
       )}
 
+      {phoneSealPane && (() => {
+        const j = phoneSealPane.job || null;
+        const phase = j?.phase || (phoneSealPane.busy ? 'booting' : 'running');
+        const pauseReason = j?.pause_reason || '';
+        const isColdDone = j?.status === 'done' && j?.phone_seal?.status === 'sealed_cold';
+        const isOnline = !phoneSealPane.busy && !isColdDone;
+        const logs = Array.isArray(j?.logs) ? j.logs : (phoneSealPane.message ? [phoneSealPane.message] : []);
+        const isGmsBound = Boolean(j?.gms_bound || j?.phone_seal?.gms_bound);
+
+        const bannerMeta = (() => {
+          if (phase === 'waiting_human' && pauseReason === 'captcha') {
+            return {
+              cls: 'border-amber-500/55 bg-amber-500/15 text-amber-100',
+              badge: '⏸ 等待人工点一次人机验证',
+              text: '检测到 Google 人机验证（reCAPTCHA），系统已严格停止一切自动点击。请在左侧竖屏手机中手动勾选「I’m not a robot」并点下一步，通过后自动继续绑定 GMS 与快照固化！',
+            };
+          }
+          if (phase === 'waiting_human') {
+            return {
+              cls: 'border-amber-500/50 bg-amber-500/12 text-amber-100',
+              badge: '⏸ 等待人工补充确认',
+              text: j?.message || '请在左侧竖屏手机中完成当前验证步骤，完成后系统自动继续系统级 GMS 绑号。',
+            };
+          }
+          if (phase === 'awake_verify') {
+            return {
+              cls: 'border-cyan-500/50 bg-cyan-500/15 text-cyan-100',
+              badge: j?.can_receive_google_prompt ? '📲 设备在线' : '📲 设备在线（需核对锁屏/Gmail）',
+              text: isGmsBound
+                ? (j?.message || '该设备已写入 Android AccountManager。注意：若账号已绑定真机，Google 默认仍会优先将数字弹窗发给真机，可在验证页点 More ways to verify 切换 2FA。')
+                : '手机已唤醒，当前尚未检测到系统级 GMS 账号，可点击下方「➕ 打开 GMS 系统绑号」。',
+            };
+          }
+          if (phase === 'done') {
+            return {
+              cls: (isGmsBound && j?.can_receive_google_prompt)
+                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-100'
+                : 'border-amber-500/45 bg-amber-500/12 text-amber-100',
+              badge: isGmsBound
+                ? (j?.can_receive_google_prompt ? '✅ GMS 已写入（锁屏/Gmail 就绪）' : '⚠️ GMS 已写入（未设锁屏或 Gmail 未就绪）')
+                : '🌐 已保存（仅浏览器态）',
+              text: j?.message || '手机固化已完成。',
+            };
+          }
+          if (phase === 'error') {
+            return {
+              cls: 'border-rose-500/50 bg-rose-500/15 text-rose-100',
+              badge: '❌ 启动异常',
+              text: j?.message || '手机 GMS 绑号任务遇到错误，请重试。',
+            };
+          }
+          return {
+            cls: 'border-cyan-500/45 bg-cyan-500/12 text-cyan-100',
+            badge: '🤖 自动绑定系统级 GMS 中',
+            text: j?.message || '系统正在后台自动执行：打开 Android Google 账号向导 → 自动填邮箱 → 自动填已存密码/2FA → 自动同意 Google 服务协议 → 校验 AccountManager 并安装 Gmail App...',
+          };
+        })();
+
+        return (
+          <div ref={phoneSealRef} className="overflow-hidden rounded-3xl border border-cyan-500/45 bg-[#0b1220] shadow-2xl shadow-black/50">
+            {/* Top Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-800/90 bg-[#080d18] px-4 py-3">
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <span className={`h-2.5 w-2.5 rounded-full ${phase === 'done' ? 'bg-emerald-400' : 'animate-pulse bg-cyan-400'}`} />
+                <Smartphone className="h-4 w-4 text-cyan-300" />
+                <span className="font-semibold text-slate-100">
+                  📱 手机系统级 GMS 固化工作台：{phoneSealPane.shortLabel || phoneSealPane.label}
+                </span>
+                <span className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 font-mono text-[11px] text-slate-100">
+                  {phoneSealPane.email}
+                </span>
+                {phoneSealPane.proxyPort > 0 && (
+                  <span className="rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2 py-0.5 font-mono text-[11px] text-emerald-200">
+                    🔒 同号同代理 :{phoneSealPane.proxyPort}
+                  </span>
+                )}
+                <span className="rounded-md border border-cyan-500/35 bg-cyan-500/10 px-2 py-0.5 text-[10.5px] font-medium text-cyan-200">
+                  {bannerMeta.badge}
+                </span>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                {phoneSealPane.mode === 'isolated' && (
+                  <label className="inline-flex cursor-pointer select-none items-center gap-1.5 text-[11px] text-slate-300">
+                    <input
+                      type="checkbox"
+                      checked={phoneAutoSleep}
+                      onChange={(e) => {
+                        const v = e.target.checked;
+                        setPhoneAutoSleep(v);
+                        if (phoneSealPane.jobId) {
+                          runPhoneJobAction('set_auto_sleep', { auto_sleep_cloud: v });
+                        }
+                      }}
+                      className="accent-cyan-500"
+                    />
+                    <span>绑完自动快照并冷备 (0 RAM)</span>
+                  </label>
+                )}
+                {!phoneSealPane.busy && phase !== 'done' && (
+                  <ActionBtn
+                    size="xs"
+                    variant="success"
+                    loading={Boolean(phoneSealPane.completing) || phoneActionBusy === 'complete_now'}
+                    onClick={completePhoneSealNow}
+                  >
+                    <CheckCircle2 className="h-3.5 w-3.5" />
+                    立即核验 GMS 并固化
+                  </ActionBtn>
+                )}
+                {!phoneSealPane.busy && phoneSealPane.mode === 'isolated' && !isColdDone && (
+                  <ActionBtn
+                    size="xs"
+                    variant="default"
+                    loading={phoneActionBusy === 'sleep_now'}
+                    onClick={() => runPhoneJobAction('sleep_now')}
+                    title="打快照并将该云手机容器停机归零内存，下次需要接数字验证时一键唤醒"
+                  >
+                    ❄️ 停机冷备 (0 RAM)
+                  </ActionBtn>
+                )}
+                {!phoneSealPane.busy && !isColdDone && phoneSealPane.target && (
+                  <ActionBtn
+                    size="xs"
+                    variant="default"
+                    onClick={() => {
+                      const qs = new URLSearchParams({
+                        standalone: 'phone',
+                        target: phoneSealPane.target,
+                        email: phoneSealPane.email || '',
+                        label: phoneSealPane.label || '',
+                        shortLabel: phoneSealPane.shortLabel || '',
+                        mode: phoneSealPane.mode || 'isolated',
+                        phoneId: phoneSealPane.phoneId || '',
+                        slotId: phoneSealPane.slotId || '',
+                        proxyPort: String(phoneSealPane.proxyPort || 0),
+                        jobId: phoneSealPane.jobId || '',
+                        msg: phoneSealPane.message || '',
+                      });
+                      window.open(`/?${qs.toString()}`, `agui_phone_${phoneSealPane.slotId || 'emu'}`, 'popup=yes,width=450,height=890,resizable=yes');
+                    }}
+                    title="弹出按真实手机比例裁切好的独立浏览器窗口操作（如同手机模拟器）"
+                  >
+                    <ExternalLink className="h-3.5 w-3.5 text-cyan-300" />
+                    弹出独立手机窗
+                  </ActionBtn>
+                )}
+                <ActionBtn size="xs" variant="danger" onClick={closePhoneSealPane}>
+                  关闭工作台
+                </ActionBtn>
+              </div>
+            </div>
+
+            {/* Main 2-Column Body: Left Portrait Phone Bezel + Right Automation Console */}
+            <div className="flex flex-col items-center gap-5 p-4 lg:flex-row lg:items-start">
+              {/* Left: Portrait Phone Chassis (NO horizontal stretch!) */}
+              <div className="flex w-full justify-center lg:w-[385px] lg:shrink-0">
+                {phoneSealPane.busy ? (
+                  <div className="flex h-[640px] w-full max-w-[360px] flex-col items-center justify-center gap-3 rounded-[40px] border-2 border-slate-700/80 bg-[#060a12] p-6 text-center shadow-2xl">
+                    <RefreshCw className="h-7 w-7 animate-spin text-cyan-400" />
+                    <div className="text-xs font-semibold text-slate-100">正在启动 {phoneSealPane.shortLabel || phoneSealPane.label}</div>
+                    <div className="text-[11px] text-slate-400">
+                      正在挂载独立网络命名空间（同号同代理）、禁用 WebView Browser Tester 并拉起 Android GMS Google 账号绑定向导...
+                    </div>
+                  </div>
+                ) : isColdDone ? (
+                  <div className="flex h-[640px] w-full max-w-[360px] flex-col items-center justify-center gap-4 rounded-[40px] border-2 border-emerald-500/50 bg-gradient-to-b from-[#0a1626] to-[#050811] p-6 text-center shadow-2xl">
+                    <div className="flex h-14 w-14 items-center justify-center rounded-2xl border border-emerald-500/40 bg-emerald-500/15 text-2xl">
+                      📱
+                    </div>
+                    <div className="space-y-1.5">
+                      <div className="text-sm font-bold text-emerald-200">
+                        {isGmsBound ? 'GMS 系统级已绑定 · 冷备待命' : '手机会话已快照 · 冷备待命'}
+                      </div>
+                      <div className="font-mono text-[11px] text-slate-400">{phoneSealPane.email}</div>
+                      <div className="text-[11.5px] text-slate-300">
+                        当前云手机已打持久化快照并释放为 <b>0 MB 内存</b>。当 Google 登录需要在手机上点击数字验证时，点击下方按钮即可秒级唤醒接码。
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => wakePhoneForRow(phoneSealPane.email, phoneSealPane.phoneId)}
+                      className="inline-flex items-center gap-1.5 rounded-full bg-cyan-500 px-5 py-2 text-xs font-semibold text-slate-950 transition hover:bg-cyan-400"
+                    >
+                      📲 立即唤醒手机接数字验证
+                    </button>
+                  </div>
+                ) : (
+                  <PhoneChassisCard
+                    key={`email-gms-phone:${phoneSealPane.email}:${phoneSealPane.target}`}
+                    layoutMode="single"
+                    isActive={isActive}
+                    focused
+                    mobileBusy={phoneActionBusy}
+                    phone={{
+                      id: phoneSealPane.phoneId,
+                      target: phoneSealPane.target,
+                      name: phoneSealPane.shortLabel || phoneSealPane.label,
+                      subtitle: phoneSealPane.email,
+                      model: 'Android 13 GMS · Google Play Services',
+                      serial: j?.adb_serial || phoneSealPane.slotId || phoneSealPane.target,
+                      proxyPort: Number(phoneSealPane.proxyPort || 0),
+                      resolution: '540 × 960',
+                      kind: phoneSealPane.mode === 'isolated'
+                        ? 'social-emulator'
+                        : (phoneSealPane.mode === 'minimal' ? 'emulator' : 'physical'),
+                      online: isOnline,
+                      paused: false,
+                      memUsedMb: 0,
+                      memLimitMb: 1536,
+                      snapshots: [],
+                      components: [],
+                    }}
+                    onCaptureSeal={completePhoneSealNow}
+                    onLaunchApp={() => runPhoneJobAction('open_gmail_app')}
+                    onStopPhone={phoneSealPane.mode === 'isolated' ? () => runPhoneJobAction('sleep_now') : undefined}
+                  />
+                )}
+              </div>
+
+              {/* Right: Live GMS State Machine Banner, 4-Pillar Status, Helper Actions & Step Console */}
+              <div className="min-w-0 flex-1 space-y-3.5">
+                {/* Phase Banner */}
+                <div className={`rounded-2xl border px-4 py-3 text-xs leading-relaxed ${bannerMeta.cls}`}>
+                  <div className="font-semibold">{bannerMeta.badge}</div>
+                  <div className="mt-1 opacity-95">{bannerMeta.text}</div>
+                </div>
+
+                {/* 4-Stage Deep GMS Binding Indicators */}
+                <div className="grid grid-cols-2 gap-2 text-[11px] sm:grid-cols-4">
+                  {[
+                    {
+                      title: '1. 设备身份 & 代理',
+                      ok: !phoneSealPane.busy,
+                      sub: `${j?.device_model || 'SM-S918B'}${j?.adb_port ? `:${j.adb_port}` : ''}${phoneSealPane.proxyPort ? ` · :${phoneSealPane.proxyPort}` : ''}`,
+                    },
+                    {
+                      title: '2. 系统 GMS & 锁屏',
+                      ok: isGmsBound && Boolean(j?.screen_lock_secure),
+                      sub: isGmsBound
+                        ? (j?.screen_lock_secure ? 'GMS已写入 · 已设锁屏' : 'GMS已写入 · 未设锁屏')
+                        : '等待写入 AccountManager',
+                    },
+                    {
+                      title: '3. Gmail App 状态',
+                      ok: Boolean(j?.gmail_app_ready) && !j?.play_protect_blocked,
+                      sub: j?.play_protect_blocked
+                        ? '被 Play Protect 拦截'
+                        : (j?.gmail_app_ready ? '已安装可用' : '未安装（安装超时/不兼容）'),
+                    },
+                    {
+                      title: '4. Chrome 网页态',
+                      ok: Boolean(j?.chrome_injected) && Boolean(j?.chrome_myaccount_cookie),
+                      sub: j?.chrome_injected
+                        ? `${j?.cookie_count || 0} Cookie${j?.chrome_myaccount_cookie ? '' : ' · myaccount未登录'}`
+                        : '未同步网页 Cookie',
+                    },
+                  ].map((stItem) => (
+                    <div
+                      key={stItem.title}
+                      className={`rounded-xl border px-3 py-2 ${
+                        stItem.ok
+                          ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-200'
+                          : 'border-slate-800 bg-[#080d18] text-slate-400'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-1 font-semibold">
+                        <span className="truncate">{stItem.title}</span>
+                        <span>{stItem.ok ? '✓' : '…'}</span>
+                      </div>
+                      <div className="mt-0.5 truncate text-[10px] opacity-85">{stItem.sub}</div>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Manual Breakpoint Quick Helper Controls */}
+                {!phoneSealPane.busy && !isColdDone && phoneSealPane.jobId && (
+                  <div className="space-y-2 rounded-2xl border border-slate-800/90 bg-[#080d18] p-3">
+                    <div className="flex items-center justify-between text-[11px] text-slate-400">
+                      <span className="font-semibold text-slate-200">断点辅助操控（人工过完验证后自动接管，也可手动一键触发）</span>
+                      {j?.last_screen && (
+                        <span className="font-mono text-[10px] text-cyan-300">当前识别画面: {j.last_screen}</span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <ActionBtn size="xs" variant="primary" loading={phoneActionBusy === 'resume_auto'} onClick={() => runPhoneJobAction('resume_auto')}>
+                        ▶️ 继续自动步骤
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'open_gms_add'} onClick={() => runPhoneJobAction('open_gms_add')}>
+                        ➕ 打开 GMS 系统绑号
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'open_gmail_app'} onClick={() => runPhoneJobAction('open_gmail_app')}>
+                        📧 打开 Gmail App
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'open_google_devices'} onClick={() => runPhoneJobAction('open_google_devices')}>
+                        🔍 核对 Google 设备
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'inject_chrome'} onClick={() => runPhoneJobAction('inject_chrome')}>
+                        🌐 同步 Chrome Cookie
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'fill_email'} onClick={() => runPhoneJobAction('fill_email')}>
+                        📋 填邮箱
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'fill_password'} onClick={() => runPhoneJobAction('fill_password')}>
+                        🔑 填密码
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'fill_totp'} onClick={() => runPhoneJobAction('fill_totp')}>
+                        🛡️ 填 2FA
+                      </ActionBtn>
+                      <ActionBtn size="xs" loading={phoneActionBusy === 'press_enter'} onClick={() => runPhoneJobAction('press_enter')}>
+                        ⏎ 下一步
+                      </ActionBtn>
+                    </div>
+                  </div>
+                )}
+
+                {/* Real-time Automation Step Log Console */}
+                <div className="overflow-hidden rounded-2xl border border-slate-800/90 bg-[#060a12]">
+                  <div className="flex items-center justify-between border-b border-slate-800/80 px-3.5 py-2 text-[11px] text-slate-400">
+                    <span className="font-semibold text-slate-200">实时 GMS 自动绑号日志</span>
+                    <span className="font-mono text-[10px]">{logs.length} 条记录</span>
+                  </div>
+                  <div className="max-h-[270px] space-y-1 overflow-y-auto p-3 font-mono text-[11px] leading-relaxed text-slate-300">
+                    {logs.map((line, idx) => (
+                      <div
+                        key={`${idx}:${line.slice(0, 24)}`}
+                        className={
+                          line.includes('🎉') || line.includes('✅')
+                            ? 'text-emerald-300'
+                            : line.includes('⏸') || line.includes('⚠️')
+                              ? 'text-amber-300'
+                              : line.includes('❌')
+                                ? 'text-rose-300'
+                                : 'text-slate-300'
+                        }
+                      >
+                        {line}
+                      </div>
+                    ))}
+                    <div ref={phoneLogsEndRef} />
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {sealJobs.length > 0 && (
             <div ref={sealPanelRef} id="gmail-seal-job-panel" className="space-y-2.5">
               {sealJobs.length > 1 && (
@@ -3324,6 +4305,7 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
                                       pool: sj.handoff_pool || '__email__',
                                       account: sj.handoff_account || sj.handoff_email,
                                       email: sj.handoff_email,
+                                      navigateToTab: true,
                                     })
                                   }
                                   title="切换到独立大屏远程桌面标签页操作 :98"
@@ -3443,502 +4425,459 @@ export default function EmailDirectoryTab({ isActive = true, onSwitchPool, onOpe
               )}
             </div>
           )}
+      </div>
+
+      {/* 3. Single Slim Filter & Search Bar */}
+      <section className="flex flex-wrap items-center gap-2.5">
+        {/* 3-Segment Scope Control */}
+        <div className="inline-flex shrink-0 rounded-xl border border-slate-800 bg-[#0d1322] p-1 text-xs">
+          <button
+            type="button"
+            onClick={() => { setScopeFilter('all'); if (capFilter === 'gmail_dropped_7d') setCapFilter('all'); }}
+            className={`whitespace-nowrap rounded-lg px-3 py-1.5 transition tabular-nums ${
+              scopeFilter === 'all' && capFilter !== 'gmail_dropped_7d'
+                ? 'bg-cyan-500 font-semibold text-slate-950'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            全部 {summary.total || 0}
+          </button>
+          <button
+            type="button"
+            onClick={() => { setScopeFilter('pooled'); if (capFilter === 'gmail_dropped_7d') setCapFilter('all'); }}
+            className={`whitespace-nowrap rounded-lg px-3 py-1.5 transition tabular-nums ${
+              scopeFilter === 'pooled' && capFilter !== 'gmail_dropped_7d'
+                ? 'bg-cyan-500 font-semibold text-slate-950'
+                : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            在用 {summary.pooled || 0}
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setScopeFilter('all');
+              setProviderFilter('gmail');
+              setCapFilter('gmail_dropped_7d');
+              loadDropInvestigations();
+            }}
+            className={`whitespace-nowrap rounded-lg px-3 py-1.5 transition tabular-nums ${
+              capFilter === 'gmail_dropped_7d'
+                ? 'bg-rose-500 font-semibold text-white'
+                : droppedCount > 0 ? 'text-rose-300 hover:text-rose-200' : 'text-slate-400 hover:text-slate-200'
+            }`}
+          >
+            待处理 {droppedCount}
+          </button>
         </div>
 
-        {/* Scope selector + Provider Category Cards */}
-        <div className="flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-3">
-          <div className="flex flex-wrap items-center gap-1.5">
-            <span className="text-[11px] text-slate-500 mr-1">视图范围:</span>
-            {[
-              ['pooled', `在用账号池 (${summary.pooled})`],
-              ['all', `全部邮箱 (${summary.total})`],
-              ['unpooled', `仅未入池/Cursor库存 (${summary.unpooled})`],
-            ].map(([id, lbl]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setScopeFilter(id)}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition tabular-nums ${
-                  scopeFilter === id
-                    ? 'border-cyan-500/60 bg-cyan-500/15 text-cyan-200'
-                    : 'border-slate-800 bg-[#090d16] text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
+        {/* Domain Select */}
+        <select
+          value={providerFilter}
+          onChange={(e) => setProviderFilter(e.target.value)}
+          className="shrink-0 rounded-xl border border-slate-800 bg-[#0d1322] px-3 py-2 text-xs text-slate-100 outline-none focus:border-cyan-500"
+        >
+          <option value="all">全部域名 ({scopedCounts.prov.all})</option>
+          <option value="gmail">Gmail ({scopedCounts.prov.gmail})</option>
+          <option value="outlook">Outlook / MS ({scopedCounts.prov.outlook})</option>
+          <option value="icloud">iCloud ({scopedCounts.prov.icloud})</option>
+          {scopedCounts.prov.other > 0 && <option value="other">其他 ({scopedCounts.prov.other})</option>}
+        </select>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {[
-              ['all', `全部域名 (${scopedCounts.prov.all})`],
-              ['gmail', `Gmail (${scopedCounts.prov.gmail})`],
-              ['outlook', `Outlook / MS (${scopedCounts.prov.outlook})`],
-              ['icloud', `iCloud (${scopedCounts.prov.icloud})`],
-              ...(scopedCounts.prov.other > 0 ? [['other', `其他 (${scopedCounts.prov.other})`]] : []),
-            ].map(([id, lbl]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setProviderFilter(id)}
-                className={`rounded-lg border px-2.5 py-1 text-[11px] font-medium transition tabular-nums ${
-                  providerFilter === id
-                    ? 'border-emerald-500/60 bg-emerald-500/15 text-emerald-200'
-                    : 'border-slate-800 bg-[#090d16] text-slate-400 hover:border-slate-700 hover:text-slate-200'
-                }`}
-              >
-                {lbl}
-              </button>
-            ))}
-          </div>
+        {/* Clean Search Input */}
+        <div className="relative min-w-[200px] flex-1">
+          <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-slate-500" />
+          <input
+            type="text"
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="搜索邮箱、账号池槽位、辅助邮箱或备注…"
+            className="w-full rounded-xl border border-slate-800 bg-[#0d1322] py-2 pl-9 pr-8 text-xs text-slate-100 placeholder:text-slate-500 outline-none focus:border-cyan-500"
+          />
+          {search && (
+            <button
+              type="button"
+              onClick={() => setSearch('')}
+              className="absolute right-2.5 top-1/2 -translate-y-1/2 text-slate-500 hover:text-slate-200"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
         </div>
 
-        {/* Search, Capability Filter & Sort */}
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="relative">
-              <Search className="pointer-events-none absolute left-2.5 top-2 h-3.5 w-3.5 text-slate-500" />
-              <input
-                type="text"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                placeholder="搜索邮箱 / 池槽位 / 辅助邮箱 / 备注..."
-                className="w-72 rounded-lg border border-slate-700 bg-[#090d16] py-1.5 pl-8 pr-3 text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-500 focus:outline-none"
-              />
-            </div>
-
-            <div className="flex flex-wrap gap-1.5">
-              {[
-                ['all', `全部 (${scopedEmails.length})`],
-                ['gmail_sealed', `🔒 已永久固化 (${scopedCounts.gmailSealed})`],
-                ['gmail_sealed_7d', `📅 7天已固化 (${scopedCounts.gmailSealed7d})`],
-                ...(scopedCounts.gmailDropped7d > 0 ? [['gmail_dropped_7d', `⚠️ 7天掉固化 (${scopedCounts.gmailDropped7d})`]] : []),
-                ['gmail_unsealed', `未完成固化 (${scopedCounts.gmailUnsealed})`],
-                ['gmail_logged_in', `Gmail 在线 (${scopedCounts.gmailOnline})`],
-                ['gmail_need_manual', `Gmail 需人工 (${scopedCounts.gmailNeedManual})`],
-                ['has_2fa', `已配 2FA (${scopedCounts.twofa})`],
-                ['otp_ready', `可读取邮件/码 (${scopedCounts.otp})`],
-                ['abnormal', `含异常槽位 (${scopedCounts.abnormal})`],
-                ['no_2fa', '缺 2FA'],
-              ].map(([id, lbl]) => (
+        {/* Advanced Filter & Sort Popover */}
+        <div ref={filterPopoverRef} className="relative shrink-0">
+          <button
+            type="button"
+            onClick={() => setIosPopover((v) => (v === 'filter' ? null : 'filter'))}
+            className={`inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs font-medium transition ${
+              advFilterActive || iosPopover === 'filter'
+                ? 'border-cyan-500/55 bg-cyan-500/15 text-cyan-100'
+                : 'border-slate-800 bg-[#0d1322] text-slate-200 hover:bg-[#151e33]'
+            }`}
+          >
+            <SlidersHorizontal className="h-3.5 w-3.5" />
+            <span>筛选</span>
+            {advFilterActive && <span className="h-1.5 w-1.5 rounded-full bg-cyan-400" />}
+          </button>
+          {iosPopover === 'filter' && (
+            <div className="absolute right-0 top-full z-40 mt-2 w-64 space-y-3 rounded-2xl border border-slate-700/90 bg-[#101829]/95 p-3 text-xs shadow-2xl backdrop-blur-xl">
+              <div className="space-y-1">
+                <div className="px-1 font-semibold text-slate-400">状态筛选</div>
+                {[
+                  ['all', `不限状态 (${scopedEmails.length})`],
+                  ['gmail_sealed', `已永久固化 (${scopedCounts.gmailSealed})`],
+                  ['gmail_sealed_7d', `7天已固化 (${scopedCounts.gmailSealed7d})`],
+                  ...(scopedCounts.gmailDropped7d > 0 ? [['gmail_dropped_7d', `7天掉固化 (${scopedCounts.gmailDropped7d})`]] : []),
+                  ['gmail_unsealed', `未完成固化 (${scopedCounts.gmailUnsealed})`],
+                  ['gmail_logged_in', `Gmail 在线 (${scopedCounts.gmailOnline})`],
+                  ['gmail_need_manual', `Gmail 需人工 (${scopedCounts.gmailNeedManual})`],
+                  ['has_2fa', `已配 2FA (${scopedCounts.twofa})`],
+                  ['otp_ready', `可读取邮件/码 (${scopedCounts.otp})`],
+                  ['abnormal', `含异常槽位 (${scopedCounts.abnormal})`],
+                  ['no_2fa', '缺 2FA'],
+                ].map(([id, lbl]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => { setCapFilter(id); setIosPopover(null); }}
+                    className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left ${
+                      capFilter === id ? 'bg-cyan-500/20 font-semibold text-cyan-200' : 'text-slate-200 hover:bg-slate-800/70'
+                    }`}
+                  >
+                    <span>{lbl}</span>
+                    {capFilter === id && <Check className="h-3.5 w-3.5" />}
+                  </button>
+                ))}
+              </div>
+              <div className="border-t border-slate-800 pt-2 space-y-1.5">
                 <button
-                  key={id}
                   type="button"
-                  onClick={() => setCapFilter(id)}
-                  className={`rounded-md border px-2.5 py-1 text-[11px] font-medium tabular-nums ${
-                    capFilter === id
-                      ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
-                      : 'border-slate-800 text-slate-400 hover:text-slate-200'
+                  onClick={() => { setScopeFilter('unpooled'); setCapFilter('all'); setIosPopover(null); }}
+                  className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left ${
+                    scopeFilter === 'unpooled' ? 'bg-cyan-500/20 font-semibold text-cyan-200' : 'text-slate-300 hover:bg-slate-800/70'
                   }`}
                 >
-                  {lbl}
+                  <span>仅未入池/Cursor库存 ({summary.unpooled || 0})</span>
+                  {scopeFilter === 'unpooled' && <Check className="h-3.5 w-3.5" />}
                 </button>
-              ))}
+                <label className="block px-1 pt-1 text-slate-400">
+                  <span className="mb-1 flex items-center gap-1 font-semibold"><ArrowUpDown className="h-3 w-3" /> 排序方式</span>
+                  <select
+                    value={sortBy}
+                    onChange={(e) => setSortBy(e.target.value)}
+                    className="w-full rounded-lg border border-slate-700 bg-[#090d16] px-2 py-1.5 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                  >
+                    <option value="default">默认（在用 + 2FA 优先）</option>
+                    <option value="2fa_first">2FA 已配置优先</option>
+                    <option value="pools_desc">关联池数量 ↓</option>
+                    <option value="turns_desc">24h 总调用 ↓</option>
+                    <option value="email">邮箱字母 A→Z</option>
+                    <option value="provider">服务商分类</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {/* Focused Triage Action Bar (ONLY visible when user selects 待处理!) */}
+      {capFilter === 'gmail_dropped_7d' && droppedCount > 0 && (
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-rose-500/45 bg-rose-950/25 px-4 py-3 text-xs">
+          <div>
+            <div className="flex items-center gap-1.5 font-semibold text-rose-100">
+              <AlertTriangle className="h-3.5 w-3.5 text-rose-400" />
+              待处理告警聚焦视图：近 7 天累计固化 {gmailSummary.sealed_7d_total || 0} 个，{droppedCount} 个掉出固化
+            </div>
+            <div className="mt-0.5 text-[11px] text-slate-300">
+              点击下方任意邮箱，在右侧详情面板查看简明原因与完整取证日志。
             </div>
           </div>
-
-          <label className="flex items-center gap-1.5 text-[11px] text-slate-400">
-            <ArrowUpDown className="h-3.5 w-3.5" /> 排序
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value)}
-              className="rounded-lg border border-slate-700 bg-[#090d16] px-2 py-1 text-[11px] text-slate-100 focus:border-cyan-500 focus:outline-none"
+          <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              disabled={isStewardRunning}
+              onClick={() => runDropAutoHeal(gmailSummary.dropped_7d_emails || [])}
+              className="inline-flex items-center gap-1.5 rounded-full bg-emerald-500 px-3.5 py-1.5 text-xs font-semibold text-slate-950 hover:bg-emerald-400 disabled:opacity-60"
             >
-              <option value="default">默认（在用 + 2FA 优先）</option>
-              <option value="2fa_first">2FA 已配置优先</option>
-              <option value="pools_desc">关联池数量 ↓</option>
-              <option value="turns_desc">24h 总调用 ↓</option>
-              <option value="email">邮箱字母 A→Z</option>
-              <option value="provider">服务商分类</option>
-            </select>
-          </label>
+              <Sparkles className="h-3.5 w-3.5" /> 自动自愈 + 备用替补
+            </button>
+            <button
+              type="button"
+              onClick={() => sealAndSyncGmails(gmailSummary.dropped_7d_emails || [], { verifyOnline: true })}
+              className="inline-flex items-center gap-1.5 rounded-full border border-cyan-500/45 bg-cyan-500/15 px-3.5 py-1.5 text-xs font-semibold text-cyan-100 hover:bg-cyan-500/25"
+            >
+              <Monitor className="h-3.5 w-3.5" /> 批量接入 :98 ({droppedCount})
+            </button>
+          </div>
         </div>
-      </div>
+      )}
 
-      {/* Main Email Directory Table */}
-      <div className="overflow-hidden rounded-xl border border-slate-800 bg-[#0e1422]">
-        <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
-            <thead className="border-b border-slate-800 bg-[#0b101b] text-slate-400">
-              <tr>
-                <th className="px-2.5 py-2.5 font-medium">邮箱账号 / 服务商 / 辅助信息</th>
-                <th className="px-2.5 py-2.5 font-medium">关联账号池与状态</th>
-                <th className="px-2.5 py-2.5 font-medium">2FA 实时动态码</th>
-                <th className="px-2.5 py-2.5 font-medium">凭证与收码能力</th>
-                <th className="px-2.5 py-2.5 text-right font-medium">管理与取码</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-slate-800/70">
-              {filteredEmails.map((row) => {
-                const liveTotp = getLiveTotp(row);
-                const provCls = PROVIDER_BADGE[row.provider] || PROVIDER_BADGE.other;
-                const otpCaps = row.otp_capabilities || {};
-                return (
-                  <tr key={row.canonical_email} className="align-top transition hover:bg-slate-800/35">
-                    {/* Col 1: Email & metadata */}
-                    <td className="px-2.5 py-2.5 max-w-[210px]">
-                      <div className="flex items-center gap-1.5">
-                        <span className={`rounded border px-1.5 py-0.5 text-[10px] font-medium uppercase ${provCls}`}>
-                          {row.provider}
-                        </span>
-                        <span className="font-mono font-medium text-slate-100 select-all break-all">
+      {/* 4. Apple Passwords Style Master-Detail Workspace */}
+      <section className="grid grid-cols-1 items-start gap-4 lg:grid-cols-12">
+        {/* Left Master List */}
+        <div className="min-w-0 lg:col-span-7 xl:col-span-8">
+          <div className="divide-y divide-slate-800/70 overflow-hidden rounded-[24px] border border-slate-800/90 bg-[#0d1322] shadow-xl">
+            <div className="flex items-center justify-between bg-[#090e1a] px-4 py-2.5 text-[11px] text-slate-400">
+              <span>
+                共匹配 <strong className="font-mono text-slate-100">{filteredEmails.length}</strong> 个邮箱
+                {(scopeFilter !== 'all' || providerFilter !== 'all' || capFilter !== 'all' || search) && (
+                  <button
+                    type="button"
+                    onClick={() => { setScopeFilter('all'); setProviderFilter('all'); setCapFilter('all'); setSearch(''); }}
+                    className="ml-2 text-cyan-400 hover:underline"
+                  >
+                    重置筛选
+                  </button>
+                )}
+              </span>
+              <span className="hidden sm:inline">点击任意行在右侧查看详情与操作</span>
+            </div>
+
+            {filteredEmails.map((row) => {
+              const liveTotp = getLiveTotp(row);
+              const isSel = selectedRow?.canonical_email === row.canonical_email;
+              const bindings = Array.isArray(row.bindings) ? row.bindings : [];
+              const badPools = bindings.filter((b) => b.group === 'invalid').length;
+
+              return (
+                <div
+                  key={row.canonical_email}
+                  onClick={() => {
+                    setSelectedEmailKey(row.canonical_email);
+                    setMobileDetailOpen(true);
+                  }}
+                  className={`flex cursor-pointer flex-wrap items-center justify-between gap-3 px-4 py-3 transition sm:flex-nowrap ${
+                    isSel ? 'bg-[#16223b]' : 'hover:bg-slate-800/35'
+                  }`}
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-3">
+                    {renderProviderIcon(row.provider)}
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex min-w-0 items-center gap-2">
+                        <span className="truncate font-mono text-[13px] font-semibold text-slate-100">
                           {row.canonical_email}
                         </span>
-                        <button
-                          type="button"
-                          onClick={() => copyValue(`em:${row.canonical_email}`, row.canonical_email, '邮箱')}
-                          title="复制邮箱"
-                          className="rounded p-0.5 text-slate-500 hover:bg-slate-800 hover:text-cyan-300"
-                        >
-                          {copiedId === `em:${row.canonical_email}` ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
-                        </button>
-                      </div>
-                      {row.raw_emails && row.raw_emails.some((x) => x.toLowerCase() !== row.canonical_email) && (
-                        <div className="mt-1 flex flex-wrap gap-1 text-[10px] text-slate-400">
-                          <span className="text-slate-500">原始写法:</span>
-                          {row.raw_emails
-                            .filter((x) => x.toLowerCase() !== row.canonical_email)
-                            .map((raw) => (
-                              <span key={raw} className="rounded bg-slate-900 px-1.5 py-0.5 font-mono text-slate-300">
-                                {raw}
-                              </span>
-                            ))}
-                        </div>
-                      )}
-                      {row.recovery_email && (
-                        <div className="mt-1 text-[11px] text-slate-400">
-                          辅助邮箱: <span className="font-mono text-slate-300">{row.recovery_email}</span>
-                        </div>
-                      )}
-                      {row.note && (
-                        <div className="mt-1 max-w-xs truncate text-[11px] text-slate-500" title={row.note}>
-                          备注: {row.note}
-                        </div>
-                      )}
-                      {row.vault?.proxy_port > 0 && (
-                        <div className="mt-1 inline-flex items-center gap-1 rounded border border-cyan-500/25 bg-cyan-500/10 px-1.5 py-0.5 font-mono text-[10px] text-cyan-300">
-                          Vault :{row.vault.proxy_port} {row.vault.proxy_node ? `(${row.vault.proxy_node})` : ''}
-                        </div>
-                      )}
-                    </td>
-
-                    {/* Col 2: Bound Pools */}
-                    <td className="px-2.5 py-2.5 max-w-[195px]">
-                      {row.bindings && row.bindings.length > 0 ? (
-                        <div className="flex flex-wrap gap-1.5">
-                          {row.bindings.map((b, bIdx) => (
-                            <button
-                              key={`${b.pool}:${b.account}:${bIdx}`}
-                              type="button"
-                              onClick={() => onSwitchPool && onSwitchPool(b.pool)}
-                              title={`点击前往 ${b.pool_label} (${b.account}) · 状态: ${b.status}${b.detail ? ` | ${b.detail}` : ''}`}
-                              className={`inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-[11px] transition hover:brightness-110 ${
-                                b.active
-                                  ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-200'
-                                  : b.group === 'invalid'
-                                    ? 'border-rose-500/35 bg-rose-500/10 text-rose-200'
-                                    : b.group === 'limited'
-                                      ? 'border-amber-500/35 bg-amber-500/10 text-amber-200'
-                                      : b.group === 'disabled'
-                                        ? 'border-slate-700 bg-slate-900 text-slate-500'
-                                        : 'border-emerald-500/30 bg-emerald-500/10 text-emerald-200'
-                              }`}
-                            >
-                              <span className="font-medium">{POOL_SHORT_LABEL[b.pool] || b.pool}</span>
-                              <span className="font-mono text-[10px] opacity-80">{b.account}</span>
-                              <span className="text-[10px] opacity-75">· {b.status}</span>
-                            </button>
-                          ))}
-                        </div>
-                      ) : (
-                        <span className="inline-flex items-center gap-1 rounded border border-slate-800 bg-slate-900/70 px-2 py-0.5 text-[11px] text-slate-500">
-                          <Layers className="h-3 w-3" /> 独立凭证库（未绑池）
-                        </span>
-                      )}
-                      {row.turns_24h > 0 && (
-                        <div className="mt-1 text-[10px] text-slate-400 tabular-nums">24h 合计调用: {row.turns_24h} 轮</div>
-                      )}
-                    </td>
-
-                    {/* Col 3: Live 2FA Code inline! */}
-                    <td className="px-2.5 py-2.5 w-[158px]">
-                      {liveTotp ? (
-                        <div className="space-y-1.5 rounded-lg border border-emerald-500/30 bg-[#070a12] px-2.5 py-2">
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="whitespace-nowrap font-mono text-base font-bold tracking-wider text-emerald-300 tabular-nums select-all">
-                              {fmtTotp(liveTotp.code)}
-                            </span>
-                            <div className="flex items-center gap-1">
+                        {bindings.length > 0 && (
+                          <span className="hidden shrink-0 items-center gap-1 md:inline-flex">
+                            {bindings.slice(0, 6).map((b, bIdx) => (
                               <span
-                                className={`rounded px-1.5 py-0.5 font-mono text-[10px] tabular-nums ${
-                                  liveTotp.rem <= 5 ? 'bg-rose-500/20 text-rose-300' : 'bg-slate-800 text-slate-300'
+                                key={`${b.pool}:${bIdx}`}
+                                title={`${b.pool_label} (${b.account}) · ${b.status || 'ok'}`}
+                                className={`inline-flex h-5 w-5 items-center justify-center rounded-md border bg-[#080d18] ${
+                                  b.group === 'invalid'
+                                    ? 'border-rose-500/55'
+                                    : b.group === 'limited'
+                                      ? 'border-amber-500/55'
+                                      : 'border-emerald-500/45'
                                 }`}
                               >
-                                {liveTotp.rem}s
+                                <PlatformLogo id={b.pool} size="xs" />
                               </span>
-                              <button
-                                type="button"
-                                onClick={() => copyValue(`totp:${row.canonical_email}`, liveTotp.code, '2FA 验证码')}
-                                className="rounded border border-emerald-500/35 bg-emerald-500/15 p-1 text-emerald-200 hover:bg-emerald-500/25"
-                                title="复制 6 位 2FA 验证码"
-                              >
-                                {copiedId === `totp:${row.canonical_email}` ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
-                              </button>
-                            </div>
-                          </div>
-                          <div className="h-1 w-full overflow-hidden rounded-full bg-slate-800">
-                            <div
-                              className={`h-full transition-all duration-500 ${liveTotp.rem <= 5 ? 'bg-rose-500' : 'bg-emerald-500'}`}
-                              style={{ width: `${liveTotp.pct}%` }}
-                            />
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                          <span>未配置 2FA</span>
-                          <button
-                            type="button"
-                            onClick={() => openEmailDrawer(row, { focusSection: 'edit' })}
-                            className="text-cyan-400 hover:underline"
-                          >
-                            + 补充
-                          </button>
-                        </div>
-                      )}
-                    </td>
-
-                    {/* Col 4: Credentials & Mail OTP Capability */}
-                    <td className="px-2.5 py-2.5 max-w-[175px] space-y-1.5">
-                      <div className="flex flex-wrap gap-1">
-                        {row.provider === 'gmail' && row.gmail_session && (() => {
-                          const gs = row.gmail_session;
-                          const meta = GMAIL_STATUS_META[gs.status] || {
-                            label: gs.status || '未知',
-                            cls: 'border-slate-700 bg-slate-900 text-slate-300',
-                            dot: 'bg-slate-400',
-                          };
-                          const sealMeta = SEAL_LEVEL_META[gs.seal_level] || SEAL_LEVEL_META.unsealed;
-                          return (
-                            <>
-                              <span
-                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${sealMeta.cls}`}
-                                title={(gs.seal_reasons || []).join(' · ') || sealMeta.label}
-                              >
-                                <span>{sealMeta.icon}</span>
-                                {gs.seal_label || sealMeta.label}
-                                {gs.pinned_proxy_port > 0 && <span className="font-mono opacity-85">:{gs.pinned_proxy_port}</span>}
-                                {gs.remaining_days > 0 && <span className="opacity-75">· {gs.remaining_days}天</span>}
+                            ))}
+                            {bindings.length > 6 && (
+                              <span className="rounded-full border border-slate-700/80 bg-[#080d18] px-1.5 py-0.5 font-mono text-[10px] text-slate-400">
+                                +{bindings.length - 6}
                               </span>
-                              {gs.seal_level === 'sealed' && (
-                                gs.session_isolation === 'shared_cloned_sid' ? (
-                                  <button
-                                    type="button"
-                                    onClick={(e) => { e.stopPropagation(); runDecoupleSharedSessions([row.canonical_email]); }}
-                                    className="inline-flex items-center gap-0.5 rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-200 hover:bg-amber-500/20"
-                                    title="当前与导入源本地 Chrome 共享同一条 SID（本地若点退出登录会连坐）；点击在影子沙箱无损签发服务端独立 SID"
-                                  >
-                                    📎共享SID·点此脱钩
-                                  </button>
-                                ) : (
-                                  <span
-                                    className="inline-flex items-center gap-0.5 rounded border border-teal-500/35 bg-teal-500/10 px-1.5 py-0.5 text-[10px] text-teal-200"
-                                    title="服务端持有独立设备 SID：您在个人电脑/手机登录或点退出登录均不会影响此固化会话"
-                                  >
-                                    🔗独立SID
-                                  </span>
-                                )
-                              )}
-                              {gs.dropped_7d && (
-                                <span
-                                  className="inline-flex items-center gap-1 rounded border border-rose-500/60 bg-rose-500/20 px-1.5 py-0.5 text-[10px] font-semibold text-rose-100"
-                                  title={`近 7 天曾永久固化（上次固化: ${gs.last_sealed_at ? fmtTs(gs.last_sealed_at) : '7天内'}），当前掉出固化：${gs.drop_reason || gs.last_error || '需重新验证固化'}`}
-                                >
-                                  ⚠️ 7天掉固化
-                                </span>
-                              )}
-                              <span
-                                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${meta.cls}`}
-                                title={gs.last_error || (gs.source ? `Cookie源: ${gs.source}` : '')}
-                              >
-                                <span className={`h-1.5 w-1.5 rounded-full ${meta.dot}`} />
-                                {meta.label}
-                                {gs.unread_count !== null && gs.unread_count !== undefined && gs.unread_count >= 0 && (
-                                  <span className="ml-0.5 font-mono text-[10px] opacity-85">({gs.unread_count})</span>
-                                )}
-                              </span>
-                            </>
-                          );
-                        })()}
-                        {row.has_password && (
-                          <span className="rounded border border-slate-700 bg-slate-900 px-1.5 py-0.5 text-[10px] text-slate-200">
-                            登录密码
-                          </span>
-                        )}
-                        {row.has_email_password && (
-                          <span className="rounded border border-sky-500/35 bg-sky-500/10 px-1.5 py-0.5 text-[10px] text-sky-200">
-                            邮箱密码
-                          </span>
-                        )}
-                        {row.has_cursor_password && (
-                          <span className="rounded border border-violet-500/35 bg-violet-500/10 px-1.5 py-0.5 text-[10px] text-violet-200">
-                            Cursor密码
-                          </span>
-                        )}
-                        {row.has_app_password && (
-                          <span className="rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] text-emerald-200">
-                            IMAP应用密码
-                          </span>
-                        )}
-                        {row.vault?.google_cookie_state === 'logged_in' && (
-                          <span className="rounded border border-amber-500/35 bg-amber-500/10 px-1.5 py-0.5 text-[10px] text-amber-200">
-                            Cookie已登录
+                            )}
                           </span>
                         )}
                       </div>
-                      <div className="flex flex-wrap gap-1">
-                        {(otpCaps.methods || []).length > 0 ? (
-                          otpCaps.methods.map((m) => (
-                            <span
-                              key={m.id}
-                              className={`rounded border px-1.5 py-0.5 text-[10px] ${METHOD_BADGE[m.id] || 'border-slate-700 text-slate-300'}`}
-                            >
-                              {m.label}
-                            </span>
-                          ))
-                        ) : (
-                          <span className="text-[10px] text-slate-500">需补充邮箱密码 / IMAP 应用密码后取码</span>
-                        )}
-                      </div>
-                      {row.provider === 'gmail' && row.gmail_session?.last_keepalive_at > 0 && (
-                        <div className="text-[10px] text-slate-500">
-                          保活: {fmtAgo(row.gmail_session.last_keepalive_at)}
-                          {row.gmail_session.source ? ` · ${row.gmail_session.source.split('/').slice(-2).join('/')}` : ''}
-                        </div>
-                      )}
-                      {row.provider === 'gmail' && (row.platform_onboard?.platforms || (row.provider_bans && Object.keys(row.provider_bans).length > 0)) && (
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {[
-                            ['workbuddy', 'WB'],
-                            ['antigravity', 'Agy'],
-                            ['gemini-web', 'Gemini'],
-                            ['google-media', 'Colab/Kaggle'],
-                            ['chatgpt-web', 'GPT'],
-                            ['deepseek-web', 'DS'],
-                            ['google-web', 'AIM'],
-                            ['chatgpt', 'Codex'],
-                            ['claude', 'Claude'],
-                            ['cursor', 'Cursor'],
-                          ].map(([pk, plbl]) => {
-                            const pban = row.provider_bans?.[pk];
-                            const pst = row.platform_onboard?.platforms?.[pk];
-                            if (!pban && !pst) return null;
-                            const isBanned = Boolean(pban?.banned || pst?.state === 'provider_banned');
-                            const cls = isBanned
-                              ? 'border-rose-500/50 bg-rose-500/15 text-rose-300'
-                              : pst?.ok
-                              ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
-                              : 'border-amber-500/35 bg-amber-500/10 text-amber-300';
-                            const subTxt = pk === 'google-media' && pst?.sub
-                              ? ` (Colab:${pst.sub.colab_ok ? 'ok' : '-'} Kaggle:${pst.sub.kaggle_ok ? 'ok' : '-'})`
-                              : '';
-                            const tip = isBanned
-                              ? `${pk}: 被模型服务商禁止 (${pban?.reason || pst?.detail || '手动标记'})`
-                              : `${pk}: ${pst?.state || ''} ${pst?.detail || ''}${subTxt}`;
-                            return (
-                              <span key={pk} title={tip} className={`rounded border px-1 py-0.5 text-[9px] ${cls}`}>
-                                {plbl}{isBanned ? ' 禁止' : (pk === 'google-media' && pst?.sub?.kaggle_ok ? '✓' : '')}
-                              </span>
-                            );
-                          })}
-                        </div>
-                      )}
-                      {row.last_mail_fetch?.latest_code && (
-                        <div className="flex items-center gap-1.5 text-[11px] text-cyan-300">
-                          <MailCheck className="h-3 w-3" />
-                          <span>最近取码:</span>
-                          <button
-                            type="button"
-                            onClick={() => copyValue(`lcode:${row.canonical_email}`, row.last_mail_fetch.latest_code, '邮件验证码')}
-                            className="rounded bg-cyan-500/15 px-1.5 py-0.5 font-mono font-bold hover:bg-cyan-500/25"
-                          >
-                            {row.last_mail_fetch.latest_code}
-                          </button>
-                        </div>
-                      )}
-                    </td>
+                      <div className="truncate text-[11px]">{renderRowStatusLine(row)}</div>
+                    </div>
+                  </div>
 
-                    {/* Col 5: Actions */}
-                    <td className="px-2.5 py-2.5 text-right whitespace-nowrap">
-                      <div className="ml-auto flex max-w-[215px] flex-wrap items-center justify-end gap-1">
-                        <ActionBtn
-                          variant="primary"
-                          onClick={() => openEmailDrawer(row, { focusSection: 'inbox', autoFetch: false })}
-                          title="打开 WebUI 邮箱浏览收件箱与完整邮件正文"
-                        >
-                          <MailOpen className="h-3 w-3" /> 打开邮箱
-                        </ActionBtn>
+                  <div className="ml-auto flex shrink-0 items-center gap-1.5" onClick={(e) => e.stopPropagation()}>
+                    {liveTotp && (
+                      <button
+                        type="button"
+                        onClick={() => copyValue(`totp:${row.canonical_email}`, liveTotp.code, '2FA 验证码')}
+                        title="点击复制 6 位 2FA 动态码"
+                        className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/80 bg-[#080d18] px-2 py-1 font-mono text-[11px] font-semibold text-cyan-300 transition hover:border-cyan-500/50"
+                      >
+                        <span>{fmtTotp(liveTotp.code)}</span>
+                        <span className="text-[10px] font-normal text-slate-500">{liveTotp.rem}s</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => openEmailDrawer(row, { focusSection: 'inbox', autoFetch: false })}
+                      className="rounded-lg border border-slate-700/80 bg-[#151e33] px-2.5 py-1.5 text-[11px] font-medium text-slate-100 transition hover:bg-[#1b2742]"
+                    >
+                      收件箱
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => openEmailDrawer(row, { focusSection: 'otp', autoFetch: false })}
+                      className="rounded-lg bg-cyan-500 px-2.5 py-1.5 text-[11px] font-semibold text-slate-950 transition hover:bg-cyan-400"
+                    >
+                      取码
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
 
-                        {(row.provider === 'gmail' || row.gmail_session?.has_persistent_profile || row.gmail_session?.seal_level === 'sealed' || row.seal_status?.level === 'sealed') && (
-                          <ActionBtn
-                            variant="success"
-                            loading={openingDesktopEmail === row.canonical_email}
-                            onClick={() => openEmailInRemoteDesktop(row.canonical_email, { target: 'recovery' })}
-                            title="直接在远程主机桌面 (:98) 用真实 Chrome 携带已固化登录态打开 Gmail 浏览器并跳转远程桌面"
-                          >
-                            <Monitor className="h-3 w-3" /> 浏览器打开
-                          </ActionBtn>
-                        )}
-
-                        {row.provider === 'gmail' && (() => {
-                          const sealLv = row.gmail_session?.seal_level || row.seal_status?.level || 'unsealed';
-                          const isSealed = sealLv === 'sealed';
-                          const isStaged = sealLv === 'staged';
-                          const isSealingRow = runningSealEmails.has(row.canonical_email);
-                          const btnLbl = isSealingRow ? '固化中' : (isSealed ? '重固化' : (isStaged ? '验证固化' : (row.has_password ? '登录固化' : '待登录/固化')));
-                          return (
-                            <ActionBtn
-                              variant={isSealed ? 'default' : 'success'}
-                              loading={isSealingRow}
-                              onClick={() => sealAndSyncGmails([row.canonical_email], { verifyOnline: true })}
-                              title={isSealed
-                                ? '已永久固化：重检 Root SID / v10 通行证 / 专属代理 / 在线收件箱并同步 4 个 Web 池'
-                                : '一键智能登录固化：自动跑通前序步骤；若停在密码/2FA/人机验证，会自动展开操作画面让您完成最后一步'}
-                            >
-                              <Lock className="h-3 w-3" /> {btnLbl}
-                            </ActionBtn>
-                          );
-                        })()}
-                        <ActionBtn
-                          variant="default"
-                          onClick={() => openEmailDrawer(row, { focusSection: 'otp', autoFetch: false })}
-                          title={otpCaps.ready ? '通过 IMAP / Webmail 快速读取该邮箱最新登录验证码' : (otpCaps.hint || '查看收码配置')}
-                        >
-                          <Inbox className="h-3 w-3" /> 验证码
-                        </ActionBtn>
-                        <ActionBtn
-                          variant={row.has_totp ? 'success' : 'default'}
-                          onClick={() => openEmailDrawer(row, { focusSection: 'overview' })}
-                          title="查看密码、2FA、桌面交互登录(:0)、本机 Chrome 提取与永久固化明细"
-                        >
-                          <KeyRound className="h-3 w-3" /> 详情
-                        </ActionBtn>
-                      </div>
-                    </td>
-                  </tr>
-                );
-              })}
-
-              {!filteredEmails.length && (
-                <tr>
-                  <td colSpan={5} className="px-4 py-10 text-center text-xs text-slate-500">
-                    {loading ? '正在按邮箱聚合全量账号池与凭证...' : '没有匹配的邮箱账号（可尝试切换「全部邮箱」视图范围或清空关键词）。'}
-                  </td>
-                </tr>
-              )}
-            </tbody>
-          </table>
+            {!filteredEmails.length && (
+              <div className="px-4 py-12 text-center text-xs text-slate-500">
+                {loading ? '正在按邮箱聚合全量账号池与凭证...' : '没有匹配的邮箱账号（可尝试切换「全部」或清空关键词）。'}
+              </div>
+            )}
+          </div>
         </div>
-      </div>
+
+        {/* Right Sticky Inspector (Desktop) */}
+        <aside className="hidden min-w-0 lg:sticky lg:top-4 lg:block lg:col-span-5 xl:col-span-4">
+          {renderInspector(selectedRow)}
+        </aside>
+      </section>
+
+      {/* Mobile Slide-Over Inspector */}
+      {mobileDetailOpen && selectedRow && (
+        <div
+          onClick={() => setMobileDetailOpen(false)}
+          className="fixed inset-0 z-50 flex items-end justify-center bg-black/65 p-0 backdrop-blur-sm sm:items-center sm:p-4 lg:hidden"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] w-full space-y-3 overflow-y-auto rounded-t-[28px] bg-[#070b14] p-4 sm:max-w-md sm:rounded-[28px]"
+          >
+            <div className="flex items-center justify-between px-1">
+              <span className="text-sm font-bold text-slate-100">邮箱详情</span>
+              <button
+                type="button"
+                onClick={() => setMobileDetailOpen(false)}
+                className="rounded-full bg-slate-800 px-3 py-1 text-xs font-medium text-slate-200"
+              >
+                完成
+              </button>
+            </div>
+            {renderInspector(selectedRow)}
+          </div>
+        </div>
+      )}
+
+      {/* Steward Strategy & 6-Shield Modal */}
+      {stewardModalOpen && (
+        <div
+          onClick={() => setStewardModalOpen(false)}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-4 backdrop-blur-sm"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[88vh] w-full max-w-xl space-y-5 overflow-y-auto rounded-[28px] border border-slate-700/80 bg-[#0d1322] p-5 shadow-2xl"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h2 className="text-base font-bold text-slate-100">管家定时策略 & 6 重防掉护盾</h2>
+                <p className="mt-0.5 text-xs text-slate-400">低频自动化策略与安全护盾统一收纳在此，保持主界面清爽。</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setStewardModalOpen(false)}
+                className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-800 text-slate-300 hover:text-white"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-semibold text-slate-400">定时巡检与自动化</span>
+                <select
+                  value={String(keepaliveConfig.interval_min || 30)}
+                  disabled={gmailBatch.savingCfg}
+                  onChange={(e) => saveKeepaliveConfig({ interval_min: Number(e.target.value) })}
+                  className="rounded-lg border border-slate-700 bg-[#080d18] px-2.5 py-1 text-xs text-slate-100 outline-none focus:border-cyan-500"
+                >
+                  <option value="5">每 5 分钟</option>
+                  <option value="15">每 15 分钟</option>
+                  <option value="30">每 30 分钟</option>
+                  <option value="60">每 1 小时</option>
+                  <option value="180">每 3 小时</option>
+                </select>
+              </div>
+              <div className="divide-y divide-slate-800/80 overflow-hidden rounded-2xl border border-slate-800/90 bg-[#080d18]">
+                {[
+                  { key: 'enabled', val: Boolean(keepaliveConfig.enabled), label: '定时执行管家巡检', desc: '按设定周期自动检查邮箱固化状态与在线率' },
+                  { key: 'auto_harvest_thinkbook', val: keepaliveConfig.auto_harvest_thinkbook !== false, label: '采集 ThinkBook Chrome', desc: '定期抽取本机 Chrome 新登录 Google 账号' },
+                  { key: 'auto_harvest_local_chrome', val: keepaliveConfig.auto_harvest_local_chrome !== false, label: '采集雷神本机 Chrome', desc: '扫描服务器本机 Chrome 多轮廓已登录会话' },
+                  { key: 'auto_seal_staged', val: keepaliveConfig.auto_seal_staged !== false, label: '自动固化待完成账号', desc: '有效会话零浏览器 HTTP 秒升格为永久固化' },
+                  { key: 'auto_onboard_platforms', val: keepaliveConfig.auto_onboard_platforms !== false, label: '已固化自动导入全平台', desc: '新固化 Gmail 自动同步派发至支持平台' },
+                ].map((item) => (
+                  <div key={item.key} className="flex items-center justify-between gap-3 px-4 py-3">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-slate-100">{item.label}</div>
+                      <div className="text-[11px] text-slate-400">{item.desc}</div>
+                    </div>
+                    <button
+                      type="button"
+                      disabled={gmailBatch.savingCfg}
+                      onClick={() => saveKeepaliveConfig({ [item.key]: !item.val })}
+                      className={`relative h-6 w-11 shrink-0 rounded-full transition disabled:opacity-50 ${
+                        item.val ? 'bg-emerald-500' : 'bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`absolute top-0.5 h-5 w-5 rounded-full bg-white shadow transition-all ${
+                          item.val ? 'left-[22px]' : 'left-0.5'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between px-1">
+                <span className="text-xs font-semibold text-slate-400">6 重永不掉固化 & 人机零连坐护盾</span>
+                {sharedSidCount > 0 && (
+                  <button
+                    type="button"
+                    disabled={isStewardRunning}
+                    onClick={() => runDecoupleSharedSessions()}
+                    className="text-xs font-medium text-cyan-400 hover:underline disabled:opacity-50"
+                  >
+                    无损脱钩共享 SID ({sharedDecoupleCount})
+                  </button>
+                )}
+              </div>
+              <div className="grid grid-cols-1 gap-2 text-xs sm:grid-cols-2">
+                {[
+                  ['1. 同国 IP 锁 + 时区对齐', '运行正常'],
+                  ['2. 12h 真实浏览器保活', '运行正常'],
+                  ['3. 无头 OAuth 风控熔断', '已启用'],
+                  ['4. 独立 SID 脱钩保护', indepSidText],
+                  ['5. 改密新旧双存回采', '已启用'],
+                  ['6. IMAP 应用密码直通', dropInv.data?.coexistence_stats ? `${dropInv.data.coexistence_stats.app_password_count} 个` : '已启用'],
+                ].map(([title, stat]) => (
+                  <div key={title} className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-[#080d18] px-3 py-2.5">
+                    <span className="truncate font-medium text-slate-200">{title}</span>
+                    <span className="shrink-0 font-mono text-[11px] text-emerald-300">{stat}</span>
+                  </div>
+                ))}
+              </div>
+              {(dropInv.data?.supplemented_emails || []).length > 0 && (
+                <div className="px-1 text-[11px] text-emerald-300">
+                  已自动替补：{(dropInv.data.supplemented_emails || []).slice(-3).join(', ')}
+                </div>
+              )}
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => setStewardModalOpen(false)}
+                className="rounded-full bg-cyan-500 px-5 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
+              >
+                完成
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Full Email Detail, Webmail Reader, Gmail Keepalive, 2FA Secret Reveal & Credential Edit Drawer */}
       <DrawerModal

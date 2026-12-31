@@ -373,5 +373,110 @@ class MultiVdeskRegressionTests(unittest.TestCase):
         self.assertFalse(Path(f"/tmp/.X11-unix/X{d1[1:]}").exists())
         self.assertFalse(Path(f"/tmp/.X11-unix/X{d2[1:]}").exists())
 
+
+class ImportJobAutoReclaimTests(unittest.TestCase):
+    def setUp(self) -> None:
+        with pools._SEALED_IMPORT_LOCK:
+            pools._SEALED_IMPORT_JOBS.clear()
+
+    def tearDown(self) -> None:
+        with pools._SEALED_IMPORT_LOCK:
+            pools._SEALED_IMPORT_JOBS.clear()
+
+    def test_reimport_same_account_auto_reclaims_stale_job_without_touching_other_account(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            tr = Path(td)
+            (tr / "bots/antigravity/profiles/acctA_view").mkdir(parents=True, exist_ok=True)
+            (tr / "bots/antigravity/profiles/acctB_view").mkdir(parents=True, exist_ok=True)
+            (tr / "bots/antigravity/config.json").write_text(
+                json.dumps({"accounts": [
+                    {"name": "acctA", "email": "a@gmail.com"},
+                    {"name": "acctB", "email": "b@gmail.com"},
+                ]}),
+                encoding="utf-8",
+            )
+            ev_a = threading.Event()
+            ev_b = threading.Event()
+            with pools._SEALED_IMPORT_LOCK:
+                pools._SEALED_IMPORT_JOBS["old-a"] = {
+                    "job_id": "old-a", "pool": "antigravity", "status": "running",
+                    "accounts": ["acctA"], "emails": ["a@gmail.com"],
+                    "current_account": "acctA", "handoff_account": "acctA",
+                    "current_email": "a@gmail.com", "handoff_email": "a@gmail.com",
+                    "handoff_phase": "waiting_human", "handoff_target": "vdesk:220:aaaaaaaaaaaa",
+                    "started_at": 100, "logs": [], "failed_items": [],
+                    "_cancel_event": ev_a, "_item_ctrl": {}, "_proc_holder": {}, "_root_dir": tr,
+                }
+                pools._SEALED_IMPORT_JOBS["old-b"] = {
+                    "job_id": "old-b", "pool": "antigravity", "status": "running",
+                    "accounts": ["acctB"], "emails": ["b@gmail.com"],
+                    "current_account": "acctB", "handoff_account": "acctB",
+                    "current_email": "b@gmail.com", "handoff_email": "b@gmail.com",
+                    "handoff_phase": "waiting_human", "handoff_target": "vdesk:221:bbbbbbbbbbbb",
+                    "started_at": 101, "logs": [], "failed_items": [],
+                    "_cancel_event": ev_b, "_item_ctrl": {}, "_proc_holder": {}, "_root_dir": tr,
+                }
+
+            def _fake_cancel(jid: str):
+                with pools._SEALED_IMPORT_LOCK:
+                    j = pools._SEALED_IMPORT_JOBS[jid]
+                    j["_cancel_event"].set()
+                    j["status"] = "cancelled"
+                return {"ok": True, "job": {"job_id": jid, "status": "cancelled"}}
+
+            with mock.patch.object(pools, "cancel_import_sealed_gmails_job", side_effect=_fake_cancel) as m_cancel,                  mock.patch.object(pools, "import_sealed_gmails_to_pool", return_value={"ok_count": 0, "failed_count": 0, "processed_count": 0, "results": []}),                  mock.patch.object(pools.gsv, "_active_chrome_owns_profile", return_value=False):
+                res = pools.start_import_sealed_gmails_job(
+                    tr, "antigravity", {"accounts": ["acctA"], "emails": ["a@gmail.com"], "verify_online": False},
+                )
+            self.assertEqual(res.get("replaced_jobs"), ["old-a"])
+            m_cancel.assert_called_once_with("old-a")
+            self.assertTrue(ev_a.is_set())
+            self.assertFalse(ev_b.is_set())
+            with pools._SEALED_IMPORT_LOCK:
+                self.assertEqual(pools._SEALED_IMPORT_JOBS["old-b"]["status"], "running")
+
+
+class ImportJobActiveRouteTests(AioHTTPTestCase):
+    async def get_application(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self._tmp.name)
+        (self.root / "state").mkdir(parents=True, exist_ok=True)
+        self.token = "test-secret-token"
+        self.srv = ui_server.AiGroupChatUiApp(self.root, override_token=self.token, trust_local=True)
+        return self.srv.build_app()
+
+    async def tearDownAsync(self):
+        with pools._SEALED_IMPORT_LOCK:
+            pools._SEALED_IMPORT_JOBS.clear()
+        self._tmp.cleanup()
+        await super().tearDownAsync()
+
+    @unittest_run_loop
+    async def test_list_active_import_jobs_http_endpoint(self):
+        hdr = {"Authorization": f"Bearer {self.token}"}
+        with pools._SEALED_IMPORT_LOCK:
+            pools._SEALED_IMPORT_JOBS["act-1"] = {
+                "job_id": "act-1", "pool": "antigravity", "status": "running",
+                "accounts": ["acct1"], "emails": ["u1@gmail.com"],
+                "handoff_required": True, "handoff_phase": "waiting_human",
+                "handoff_target": "vdesk:220:111111111111", "handoff_display": ":220",
+                "handoff_deadline_at": 0, "started_at": 200, "logs": ["hi"], "failed_items": [],
+            }
+            pools._SEALED_IMPORT_JOBS["done-1"] = {
+                "job_id": "done-1", "pool": "antigravity", "status": "done",
+                "accounts": ["acct2"], "emails": ["u2@gmail.com"],
+                "started_at": 150, "logs": [], "failed_items": [],
+            }
+            pools._SEALED_IMPORT_JOBS["other-pool"] = {
+                "job_id": "other-pool", "pool": "workbuddy", "status": "running",
+                "accounts": ["acct3"], "emails": ["u3@gmail.com"],
+                "started_at": 210, "logs": [], "failed_items": [],
+            }
+        resp = await self.client.get("/api/pools/antigravity/import-sealed-gmails/active", headers=hdr)
+        self.assertEqual(resp.status, 200)
+        data = await resp.json()
+        self.assertTrue(data["ok"])
+        self.assertEqual([j["job_id"] for j in data["jobs"]], ["act-1"])
+
 if __name__ == "__main__":
     unittest.main()

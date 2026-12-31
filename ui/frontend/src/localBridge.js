@@ -265,10 +265,11 @@ export async function applyAppSwitchSmart(bundle, opts = {}) {
     return { via: 'companion_isolated_browser', ...comp };
   }
 
+  const applyTimeoutMs = app === 'antigravity' ? 65000 : 45000;
   let compErr = null;
   if (mode !== 'extension') {
     try {
-      const comp = await callCompanion('/local/apps/apply', 'POST', { bundle }, 45000);
+      const comp = await callCompanion('/local/apps/apply', 'POST', { bundle }, applyTimeoutMs);
       return { via: 'companion_8046', ...comp };
     } catch (e) {
       compErr = e;
@@ -277,7 +278,7 @@ export async function applyAppSwitchSmart(bundle, opts = {}) {
 
   const ext = await pingExtension(800);
   if (ext?.ok) {
-    const res = await callExtension('APPLY_APP_SWITCH', { bundle }, 45000);
+    const res = await callExtension('APPLY_APP_SWITCH', { bundle }, applyTimeoutMs);
     return { via: res.transport || 'extension', ...res };
   }
 

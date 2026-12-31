@@ -81,7 +81,7 @@ export function KpiCard({ title, value, sub, icon: Icon, accent = 'cyan', onClic
   );
 }
 
-export function ActionBtn({ children, onClick, loading, disabled, variant = 'default', className = '', title = '', type = 'button' }) {
+export function ActionBtn({ children, onClick, loading, disabled, variant = 'default', size = 'sm', className = '', title = '', type = 'button' }) {
   const styles = {
     default: 'border-slate-700 bg-slate-800/80 text-slate-200 hover:bg-slate-700/80 hover:border-slate-600',
     primary: 'border-cyan-500/40 bg-cyan-500/15 text-cyan-200 hover:bg-cyan-500/25',
@@ -89,15 +89,21 @@ export function ActionBtn({ children, onClick, loading, disabled, variant = 'def
     warning: 'border-amber-500/40 bg-amber-500/15 text-amber-200 hover:bg-amber-500/25',
     danger: 'border-rose-500/40 bg-rose-500/15 text-rose-200 hover:bg-rose-500/25',
   };
+  const sizes = {
+    xs: 'gap-1 rounded-md px-2 py-0.5 text-[11px]',
+    sm: 'gap-1.5 rounded-lg px-2.5 py-1 text-xs',
+    md: 'gap-1.5 rounded-lg px-3 py-1.5 text-xs',
+  };
+  const spinnerCls = size === 'xs' ? 'h-3 w-3 animate-spin' : 'h-3.5 w-3.5 animate-spin';
   return (
     <button
       type={type}
       title={title}
       disabled={disabled || loading}
       onClick={onClick}
-      className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${styles[variant]} ${className}`}
+      className={`inline-flex items-center border font-medium transition disabled:cursor-not-allowed disabled:opacity-45 ${sizes[size] || sizes.sm} ${styles[variant] || styles.default} ${className}`}
     >
-      {loading && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+      {loading && <Loader2 className={spinnerCls} />}
       {children}
     </button>
   );

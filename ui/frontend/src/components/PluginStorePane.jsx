@@ -352,7 +352,7 @@ export default function PluginStorePane({
               <Store className="h-4 w-4 text-cyan-300" />
               <h1 className="text-base font-semibold text-slate-100">平台插件生态市场</h1>
               <span className="rounded-full border border-emerald-500/35 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-300 tabular-nums">
-                已安装 {installedCount} / {plugins.length || 17}
+                已安装 {installedCount} / {plugins.length || 18}
               </span>
               {trustInfo && (
                 <span

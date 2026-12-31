@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ChevronDown, ChevronUp, Columns2, Globe, Laptop, Layers, Monitor,
-  Power, RefreshCw, Search, Server, Terminal,
+  Power, RefreshCw, Search, Server, Terminal, Zap,
 } from "lucide-react";
 import { apiFetch } from "../api";
 import BotAvatar from "./BotAvatar";
@@ -87,14 +87,23 @@ export default function BotDesktopMatrixCard({ isActive = true, currentTarget = 
     try {
       const targetStr = `bot:${hostId}:${botId}:${selectMode}`;
       if (action !== "view_only") {
+        const isFreefall = action === "freefall_run";
         const res = await apiFetch("/api/bot-desktops/action", {
           method: "POST",
-          timeoutMs: 18000,
+          timeoutMs: isFreefall ? 65000 : 18000,
           body: JSON.stringify({ target: targetStr, host: hostId, bot: botId, action }),
         });
         if (res?.ok === false) {
-          notify?.(`虚拟桌面操作失败: ${res.error || action}`, "error");
+          notify?.(
+            isFreefall
+              ? `Freefall 代点提示: ${res.error || res.summary || action}`
+              : `虚拟桌面操作失败: ${res.error || action}`,
+            res?.captcha_blocked ? "warning" : "error"
+          );
           return;
+        }
+        if (isFreefall) {
+          notify?.(`⚡ Freefall 已完成代点 (${hostId}/${botId}): ${res?.summary || "已处理画面"}`, "success");
         }
       }
       if (action !== "stop") {
@@ -128,6 +137,11 @@ export default function BotDesktopMatrixCard({ isActive = true, currentTarget = 
           <span className="rounded border border-indigo-500/40 bg-indigo-500/15 px-1.5 py-0.5 text-[10px] text-indigo-200">
             🖥️ 雷神 Leishen: 在线
           </span>
+          {catalog?.freefall?.reachable && (
+            <span className="rounded border border-cyan-500/40 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] text-cyan-200">
+              ⚡ Freefall v0.5: 自动代点就绪
+            </span>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5">
@@ -275,6 +289,37 @@ export default function BotDesktopMatrixCard({ isActive = true, currentTarget = 
                           ) : (
                             <span className="text-cyan-300 opacity-80 group-hover:opacity-100">点击打开画面 →</span>
                           )}
+                          <button
+                            type="button"
+                            disabled={Boolean(busyKey)}
+                            onClick={async (e) => {
+                              e.stopPropagation();
+                              const k = `${d.host_id}:${d.display}:ff`;
+                              setBusyKey(k);
+                              try {
+                                const res = await apiFetch("/api/pools/remote-desktop/freefall", {
+                                  method: "POST",
+                                  timeoutMs: 65000,
+                                  body: JSON.stringify({ target: d.target, timeout_sec: 45 }),
+                                });
+                                if (res?.ok) {
+                                  notify?.(`⚡ Freefall 已自动处理 ${d.title_label}: ${res.summary || "完成"}`, "success");
+                                } else {
+                                  notify?.(`Freefall 提示 (${d.title_label}): ${res?.error || res?.summary || "未执行"}`, res?.captcha_blocked ? "warning" : "error");
+                                }
+                                onSelectTarget?.(d.target);
+                              } catch (err) {
+                                notify?.(`Freefall 调用失败: ${err.message}`, "error");
+                              } finally {
+                                setBusyKey("");
+                              }
+                            }}
+                            title="让 Freefall v0.5 自动观察该虚拟桌面并代点确认/授权弹窗"
+                            className="inline-flex items-center gap-0.5 rounded border border-cyan-500/45 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-medium text-cyan-100 hover:bg-cyan-500/30 disabled:opacity-50"
+                          >
+                            <Zap className="h-2.5 w-2.5 text-amber-300" />
+                            {busyKey === `${d.host_id}:${d.display}:ff` ? "代点中" : "AI代点"}
+                          </button>
                           {d.is_managed && d.owner_bot && (
                             <button
                               type="button"

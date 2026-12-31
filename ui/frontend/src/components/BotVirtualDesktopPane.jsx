@@ -141,12 +141,13 @@ export default function BotVirtualDesktopPane({
   }, [surface, effectiveHost, normBot, pickedRawBrowser, ownBrowserDesktops, botMeta?.live_display, hostDesktops]);
 
   const runBotAction = useCallback(async (action, extra = {}) => {
-    const targetForAction = `bot:${effectiveHost}:${normBot}:isolated`;
+    const targetForAction = extra.targetOverride || `bot:${effectiveHost}:${normBot}:isolated`;
+    const isFreefall = action === "freefall_run";
     setBusyAction(action);
     try {
       const res = await apiFetch("/api/bot-desktops/action", {
         method: "POST",
-        timeoutMs: 18000,
+        timeoutMs: isFreefall ? 65000 : 18000,
         body: JSON.stringify({
           target: targetForAction,
           host: effectiveHost,
@@ -157,7 +158,14 @@ export default function BotVirtualDesktopPane({
         }),
       });
       if (res?.ok === false) {
-        notify?.(`虚拟桌面操作失败: ${res.error || action}`, "error");
+        notify?.(
+          isFreefall
+            ? `Freefall 代点提示: ${res.error || res.summary || action}`
+            : `虚拟桌面操作失败: ${res.error || action}`,
+          res?.captcha_blocked ? "warning" : "error"
+        );
+      } else if (isFreefall) {
+        notify?.(`⚡ Freefall 已完成代点: ${res?.summary || "已处理当前画面"}`, "success");
       }
       await fetchCatalog();
       return res;
@@ -233,6 +241,11 @@ export default function BotVirtualDesktopPane({
           {botMeta?.ready && botMeta?.display && (
             <span className="rounded border border-emerald-500/40 bg-emerald-500/15 px-1.5 py-0.2 font-mono text-[10px] text-emerald-200">
               ● 独立屏 {botMeta.display}
+            </span>
+          )}
+          {catalog?.freefall?.reachable && (
+            <span className="rounded border border-cyan-500/40 bg-cyan-500/10 px-1.5 py-0.2 font-mono text-[10px] text-cyan-200" title="Freefall v0.5 (Skydive) 视觉自动代点引擎在线">
+              ⚡ Freefall 在线
             </span>
           )}
         </div>
@@ -417,6 +430,14 @@ export default function BotVirtualDesktopPane({
           <ActionBtn
             size="xs"
             variant="primary"
+            loading={busyAction === "freefall_run"}
+            onClick={() => runBotAction("freefall_run", { targetOverride: effectiveTarget })}
+            title="调用 Freefall v0.5 自动识别并点击当前虚拟桌面上的弹窗/授权/确认步骤"
+          >
+            <Zap className="h-3 w-3 text-amber-300" /> AI代点解卡
+          </ActionBtn>
+          <ActionBtn
+            size="xs"
             loading={busyAction === "ensure"}
             onClick={() => runBotAction("ensure")}
             title="启动或唤醒该 Bot 的独立虚拟桌面与原生软件"

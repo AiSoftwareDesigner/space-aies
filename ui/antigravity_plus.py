@@ -147,7 +147,7 @@ def _is_blocked_group(
     return False
 
 
-def load_groups(root: Path) -> list[dict[str, Any]]:
+def load_groups(root: Path, valid_names: set[str] | None = None) -> list[dict[str, Any]]:
     gpath = _state_dir(root) / "antigravity_groups.json"
     doc = _load_json(gpath, {})
     raw_groups = doc.get("groups") if isinstance(doc, dict) and isinstance(doc.get("groups"), list) else []
@@ -167,9 +167,15 @@ def load_groups(root: Path) -> list[dict[str, Any]]:
             "count": 0,
         }
 
+    allowed = set(valid_names) if valid_names is not None else {
+        str(a.get("name") or "").strip() for a in accounts if str(a.get("name") or "").strip()
+    }
+
     counted_names: set[str] = set()
     for a in accounts:
         an = str(a.get("name") or "").strip()
+        if valid_names is not None and an and an not in allowed:
+            continue
         gn = _resolve_account_group(a, acct_map, an)
         if an and gn:
             counted_names.add(an)
@@ -185,7 +191,7 @@ def load_groups(root: Path) -> list[dict[str, Any]]:
         by_name[gn]["count"] += 1
 
     for an, gn in acct_map.items():
-        if an in counted_names or not gn:
+        if an in counted_names or not gn or (valid_names is not None and an not in allowed):
             continue
         if gn not in by_name:
             by_name[gn] = {
@@ -654,6 +660,7 @@ DEFAULT_AUTOMATION_CONFIG: dict[str, Any] = {
     "last_auto_refresh_at": 0,
     "router_policy": {
         "family": "both",
+        "allowed_tiers": ["pro_paid"],
         "require_paid_pro_4lines": True,
         "include_ultra": False,
         "gemini_enabled": True,
@@ -709,6 +716,89 @@ def _canonical_email(email: str) -> str:
     return f"{local}@{dom}"
 
 
+ALLOWED_TIER_KEYS: tuple[str, ...] = ("pro_unpaid", "pro_paid", "ultra")
+TIER_LABELS: dict[str, str] = {
+    "pro_unpaid": "Pro (unpaid)",
+    "pro_paid": "Pro paid",
+    "ultra": "Ultra",
+    "standard": "Standard / Free",
+}
+
+
+def classify_account_tier(cap: dict[str, Any] | None) -> str:
+    """Classify an Antigravity account into pro_unpaid, pro_paid, ultra, or standard."""
+    c = cap if isinstance(cap, dict) else {}
+    sub_tier = str(c.get("subscription_tier") or "").strip().lower()
+    legacy_tier = str(c.get("tier") or "").strip().lower()
+    if not sub_tier and legacy_tier:
+        sub_tier = legacy_tier
+    if not sub_tier:
+        return "standard"
+    if any(x in sub_tier for x in ("standard", "free", "legacy", "unauthenticated", "disabled")):
+        return "standard"
+    if "ultra" in sub_tier:
+        return "ultra"
+    if "pro" in sub_tier or "plus" in sub_tier:
+        if "plus" in sub_tier:
+            return "pro_unpaid"
+        qs = c.get("quota_summary") if isinstance(c.get("quota_summary"), dict) else {}
+        has_4 = all(isinstance(qs.get(k), (int, float)) for k in ("gemini_5h", "gemini_weekly", "claude_5h", "claude_weekly"))
+        if has_4:
+            return "pro_paid"
+        if "standard-10m" in legacy_tier or qs.get("has_claude") is False:
+            return "pro_unpaid"
+        if any(isinstance(qs.get(k), (int, float)) for k in ("gemini_5h", "gemini_weekly")) and not any(
+            isinstance(qs.get(k), (int, float)) for k in ("claude_5h", "claude_weekly")
+        ):
+            return "pro_unpaid"
+        avail_cnt = len(c.get("available_models") or [])
+        if avail_cnt > 12 or "23m" in legacy_tier:
+            return "pro_paid"
+        return "pro_unpaid"
+    return "standard"
+
+
+def _normalize_allowed_tiers(pol: dict[str, Any] | None) -> list[str]:
+    p = pol if isinstance(pol, dict) else {}
+    raw = p.get("allowed_tiers")
+    if isinstance(raw, (list, tuple, set)):
+        cleaned: list[str] = []
+        for x in raw:
+            t = str(x or "").strip().lower()
+            if t in ALLOWED_TIER_KEYS and t not in cleaned:
+                cleaned.append(t)
+        return cleaned
+    req_pro4 = bool(p.get("require_paid_pro_4lines", True))
+    inc_ultra = bool(p.get("include_ultra", False))
+    if not req_pro4:
+        return ["pro_unpaid", "pro_paid", "ultra"] if inc_ultra else ["pro_unpaid", "pro_paid"]
+    return ["pro_paid", "ultra"] if inc_ultra else ["pro_paid"]
+
+
+def _merge_router_policy(base: dict[str, Any], override: dict[str, Any] | None) -> dict[str, Any]:
+    pol = dict(base)
+    if isinstance(override, dict):
+        pol.update(override)
+        if "allowed_tiers" in override and isinstance(override.get("allowed_tiers"), (list, tuple, set)):
+            tiers = _normalize_allowed_tiers({"allowed_tiers": override.get("allowed_tiers")})
+            pol["allowed_tiers"] = tiers
+            pol["include_ultra"] = "ultra" in tiers
+            pol["require_paid_pro_4lines"] = bool(tiers) and ("pro_unpaid" not in tiers)
+        elif "require_paid_pro_4lines" in override or "include_ultra" in override:
+            tiers = _normalize_allowed_tiers({
+                "require_paid_pro_4lines": pol.get("require_paid_pro_4lines", True),
+                "include_ultra": pol.get("include_ultra", False),
+            })
+            pol["allowed_tiers"] = tiers
+            pol["include_ultra"] = "ultra" in tiers
+            pol["require_paid_pro_4lines"] = bool(tiers) and ("pro_unpaid" not in tiers)
+        else:
+            pol["allowed_tiers"] = _normalize_allowed_tiers(pol)
+    else:
+        pol["allowed_tiers"] = _normalize_allowed_tiers(pol)
+    return pol
+
+
 def load_automation_config(root: Path) -> dict[str, Any]:
     p = _state_dir(root) / "antigravity_automation.json"
     saved = _load_json(p, {})
@@ -723,6 +813,17 @@ def load_automation_config(root: Path) -> dict[str, Any]:
             out["auto_switch_policy"].update(saved["auto_switch_policy"])
         if isinstance(saved.get("wakeup_policy"), dict):
             out["wakeup_policy"].update(saved["wakeup_policy"])
+    saved_rpol = (saved.get("router_policy") if isinstance(saved, dict) and isinstance(saved.get("router_policy"), dict) else {})
+    if "allowed_tiers" in saved_rpol and isinstance(saved_rpol.get("allowed_tiers"), (list, tuple, set)):
+        eff_tiers = _normalize_allowed_tiers({"allowed_tiers": saved_rpol.get("allowed_tiers")})
+    else:
+        eff_tiers = _normalize_allowed_tiers({
+            "require_paid_pro_4lines": out["router_policy"].get("require_paid_pro_4lines", True),
+            "include_ultra": out["router_policy"].get("include_ultra", False),
+        })
+    out["router_policy"]["allowed_tiers"] = eff_tiers
+    out["router_policy"]["include_ultra"] = "ultra" in eff_tiers
+    out["router_policy"]["require_paid_pro_4lines"] = bool(eff_tiers) and ("pro_unpaid" not in eff_tiers)
     if out["router_policy"].get("allowed_groups") is None:
         out["router_policy"]["allowed_groups"] = []
     if out["router_policy"].get("blocked_groups") is None:
@@ -740,7 +841,20 @@ def save_automation_config(root: Path, patch: dict[str, Any]) -> dict[str, Any]:
         if k in patch:
             cur[k] = patch[k]
     if isinstance(patch.get("router_policy"), dict):
-        cur["router_policy"].update(patch["router_policy"])
+        prp = patch["router_policy"]
+        cur["router_policy"].update(prp)
+        if "allowed_tiers" in prp and isinstance(prp.get("allowed_tiers"), (list, tuple, set)):
+            tiers = _normalize_allowed_tiers({"allowed_tiers": prp.get("allowed_tiers")})
+        elif "require_paid_pro_4lines" in prp or "include_ultra" in prp:
+            tiers = _normalize_allowed_tiers({
+                "require_paid_pro_4lines": cur["router_policy"].get("require_paid_pro_4lines", True),
+                "include_ultra": cur["router_policy"].get("include_ultra", False),
+            })
+        else:
+            tiers = _normalize_allowed_tiers(cur["router_policy"])
+        cur["router_policy"]["allowed_tiers"] = tiers
+        cur["router_policy"]["include_ultra"] = "ultra" in tiers
+        cur["router_policy"]["require_paid_pro_4lines"] = bool(tiers) and ("pro_unpaid" not in tiers)
     if isinstance(patch.get("auto_switch_policy"), dict):
         cur["auto_switch_policy"].update(patch["auto_switch_policy"])
     if isinstance(patch.get("wakeup_policy"), dict):
@@ -852,6 +966,8 @@ def _evaluate_single_account(
     email = str((acct_cfg or {}).get("email") or cap.get("email") or "")
     cgrp = str(acct_group if acct_group is not None else ((acct_cfg or {}).get("group") or "")).strip()
     tier = str(cap.get("subscription_tier") or cap.get("tier") or "")
+    acct_tier_type = classify_account_tier(cap)
+    acct_tier_label = TIER_LABELS.get(acct_tier_type, acct_tier_type)
     qs = cap.get("quota_summary") if isinstance(cap.get("quota_summary"), dict) else {}
     g5 = qs.get("gemini_5h")
     gw = qs.get("gemini_weekly")
@@ -865,6 +981,8 @@ def _evaluate_single_account(
             "email": email,
             "custom_group": cgrp,
             "tier": tier,
+            "account_tier_type": acct_tier_type,
+            "account_tier_label": acct_tier_label,
             "is_paid_pro_4lines": is_paid_pro_4lines_cap(cap, include_ultra=bool(pol.get("include_ultra", False)))[0],
             "gemini_ok": False,
             "claude_ok": False,
@@ -913,11 +1031,18 @@ def _evaluate_single_account(
             if q_upd <= 0 or (now - q_upd) > max_quota_age_sec:
                 return _fail("stale_quota:expired")
 
-    req_pro4 = bool(pol.get("require_paid_pro_4lines", True))
-    inc_ultra = bool(pol.get("include_ultra", False))
+    allowed_tiers = _normalize_allowed_tiers(pol)
+    inc_ultra = "ultra" in allowed_tiers
     pro4_ok, pro4_why = is_paid_pro_4lines_cap(cap, include_ultra=inc_ultra)
-    if not active_keep_only and req_pro4 and not pro4_ok:
-        return _fail(pro4_why)
+    if not active_keep_only:
+        if not allowed_tiers:
+            return _fail("no_allowed_tiers")
+        if acct_tier_type not in allowed_tiers:
+            if not pro4_ok and pro4_why in ("missing_4_quota_lines",) and acct_tier_type == "pro_unpaid":
+                return _fail(pro4_why)
+            if not pro4_ok and (pro4_why.startswith("non_paid_tier:") or pro4_why.startswith("ultra_excluded:")):
+                return _fail(pro4_why)
+            return _fail(f"tier_filtered:{acct_tier_type}")
 
     g_5h_th = _num_or(pol.get("gemini_5h_threshold"), 10.0)
     g_wk_th = _num_or(pol.get("gemini_weekly_threshold"), 5.0)
@@ -961,6 +1086,8 @@ def _evaluate_single_account(
         "email": email,
         "custom_group": cgrp,
         "tier": tier,
+        "account_tier_type": acct_tier_type,
+        "account_tier_label": acct_tier_label,
         "is_paid_pro_4lines": pro4_ok,
         "gemini_ok": g_ok,
         "claude_ok": c_ok,
@@ -984,9 +1111,7 @@ def evaluate_account_against_policy(
     active_keep_only: bool = False,
 ) -> dict[str, Any]:
     auto_cfg = load_automation_config(root)
-    pol = dict(auto_cfg["router_policy"])
-    if isinstance(override_policy, dict):
-        pol.update(override_policy)
+    pol = _merge_router_policy(auto_cfg["router_policy"], override_policy)
     req_family = (family or str(pol.get("family") or "both")).strip().lower()
     if req_family not in ("any", "gemini", "claude", "both"):
         req_family = "both"
@@ -1023,17 +1148,138 @@ def evaluate_account_against_policy(
     )
 
 
+def _account_recovery_reset_ts(qs: dict[str, Any], pol: dict[str, Any]) -> tuple[bool, float]:
+    """Return (is_currently_zero_blocked, earliest_recovery_reset_ts) for an account under router_policy."""
+    req_fam = str(pol.get("family") or "both").strip().lower()
+    block_trap = bool(pol.get("block_weekly_trap", True))
+    g_5h_th = _num_or(pol.get("gemini_5h_threshold"), 10.0)
+    g_wk_th = _num_or(pol.get("gemini_weekly_threshold"), 5.0)
+    c_5h_th = _num_or(pol.get("claude_5h_threshold"), 10.0)
+    c_wk_th = _num_or(pol.get("claude_weekly_threshold"), 5.0)
+
+    def _fam_need_reset(p5: Any, pw: Any, r5: Any, rw: Any, th5: float, thw: float) -> tuple[bool, float]:
+        if not isinstance(p5, (int, float)) or not isinstance(pw, (int, float)):
+            return False, 0.0
+        v5, vw = float(p5), float(pw)
+        ts5 = float(r5) if isinstance(r5, (int, float)) and float(r5) > 0 else 0.0
+        tsw = float(rw) if isinstance(rw, (int, float)) and float(rw) > 0 else 0.0
+        wk_bad = (vw <= 0.0) if block_trap else (vw < thw)
+        h5_bad = (v5 < th5) or (v5 <= 0.0)
+        if not wk_bad and not h5_bad:
+            return False, 0.0
+        if wk_bad and h5_bad:
+            return True, max(ts5, tsw)
+        if wk_bad:
+            return True, tsw
+        return True, ts5
+
+    g_blocked, g_rst = _fam_need_reset(
+        qs.get("gemini_5h"), qs.get("gemini_weekly"),
+        qs.get("gemini_5h_reset_at"), qs.get("gemini_weekly_reset_at"),
+        g_5h_th, g_wk_th,
+    )
+    c_blocked, c_rst = _fam_need_reset(
+        qs.get("claude_5h"), qs.get("claude_weekly"),
+        qs.get("claude_5h_reset_at"), qs.get("claude_weekly_reset_at"),
+        c_5h_th, c_wk_th,
+    )
+    if req_fam == "gemini":
+        return g_blocked, g_rst
+    if req_fam == "claude":
+        return c_blocked, c_rst
+    if req_fam == "any":
+        if not (g_blocked and c_blocked):
+            return False, 0.0
+        cands = [t for t in (g_rst, c_rst) if t > 0]
+        return True, (min(cands) if cands else 0.0)
+    # req_fam == "both"
+    if not (g_blocked or c_blocked):
+        return False, 0.0
+    needed = []
+    if g_blocked and g_rst > 0:
+        needed.append(g_rst)
+    if c_blocked and c_rst > 0:
+        needed.append(c_rst)
+    return True, (max(needed) if needed else 0.0)
+
+
+def compute_next_pool_reset_info(
+    root: Path,
+    *,
+    exclude_accounts: list[str] | None = None,
+    override_policy: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Inspect enabled non-blocked pool accounts to find accounts already past reset time and the earliest upcoming reset."""
+    auto_cfg = load_automation_config(root)
+    pol = _merge_router_policy(auto_cfg["router_policy"], override_policy)
+    excl = set(exclude_accounts or [])
+    bdir = _bot_dir(root)
+    cfg = _load_json(bdir / "config.json", {})
+    acct_map = load_account_group_map(root)
+    st_accts = (_load_json(bdir / "state" / "accounts-status.json", {}).get("accounts") or {})
+    cap_accts = (_load_json(bdir / "state" / "account-capabilities.json", {}).get("accounts") or {})
+    allowed_groups = {str(g).strip() for g in (pol.get("allowed_groups") or []) if str(g).strip()}
+    blocked_groups = pol.get("blocked_groups")
+    if blocked_groups is None:
+        blocked_groups = DEFAULT_AUTOMATION_CONFIG["router_policy"]["blocked_groups"]
+    allowed_tiers = _normalize_allowed_tiers(pol)
+    now = time.time()
+
+    due_now: list[str] = []
+    earliest_ts = 0.0
+    earliest_acct = ""
+
+    for a in cfg.get("accounts") or []:
+        if not isinstance(a, dict) or not a.get("name"):
+            continue
+        name = str(a["name"])
+        if name in excl or a.get("enabled", True) is False:
+            continue
+        cgrp = _resolve_account_group(a, acct_map, name)
+        if _is_blocked_group(cgrp, blocked_groups, allowed_groups):
+            continue
+        if allowed_groups:
+            in_allowed = (cgrp in allowed_groups) or ("__ungrouped__" in allowed_groups and not cgrp)
+            if not in_allowed:
+                continue
+        st_rec = st_accts.get(name) if isinstance(st_accts.get(name), dict) else {}
+        if str(st_rec.get("state") or "ok").lower() in ("banned", "logged_out", "disabled"):
+            continue
+        cap = cap_accts.get(name) if isinstance(cap_accts.get(name), dict) else {}
+        if cap.get("account_ineligible"):
+            continue
+        if cap and allowed_tiers and classify_account_tier(cap) not in allowed_tiers:
+            continue
+        qs = cap.get("quota_summary") if isinstance(cap.get("quota_summary"), dict) else {}
+        if not qs:
+            continue
+        is_blocked, rst_ts = _account_recovery_reset_ts(qs, pol)
+        if not is_blocked or rst_ts <= 0:
+            continue
+        if rst_ts <= now + 5.0:
+            due_now.append(name)
+        elif earliest_ts <= 0 or rst_ts < earliest_ts:
+            earliest_ts = rst_ts
+            earliest_acct = name
+
+    return {
+        "next_reset_at": int(earliest_ts) if earliest_ts > 0 else 0,
+        "next_reset_in_sec": max(0, int(earliest_ts - now)) if earliest_ts > 0 else None,
+        "next_reset_account": earliest_acct,
+        "due_now_accounts": due_now,
+    }
+
+
 def select_smart_refresh_accounts(
     root: Path,
     *,
     exclude_accounts: list[str] | None = None,
     override_policy: dict[str, Any] | None = None,
+    skip_fresh_unreset_zero: bool = False,
 ) -> list[str]:
-    """Return enabled, non-blocked, potentially eligible accounts to refresh before smart switching."""
+    """Return enabled, non-blocked, potentially eligible accounts to refresh before smart switching, prioritized by reset readiness."""
     auto_cfg = load_automation_config(root)
-    pol = dict(auto_cfg["router_policy"])
-    if isinstance(override_policy, dict):
-        pol.update(override_policy)
+    pol = _merge_router_policy(auto_cfg["router_policy"], override_policy)
     excl = set(exclude_accounts or [])
 
     bdir = _bot_dir(root)
@@ -1046,11 +1292,11 @@ def select_smart_refresh_accounts(
     blocked_groups = pol.get("blocked_groups")
     if blocked_groups is None:
         blocked_groups = DEFAULT_AUTOMATION_CONFIG["router_policy"]["blocked_groups"]
-    req_pro4 = bool(pol.get("require_paid_pro_4lines", True))
-    inc_ultra = bool(pol.get("include_ultra", False))
+    allowed_tiers = _normalize_allowed_tiers(pol)
+    now = time.time()
 
-    targets: list[str] = []
-    for a in cfg.get("accounts") or []:
+    scored_targets: list[tuple[int, float, int, str]] = []
+    for idx, a in enumerate(cfg.get("accounts") or []):
         if not isinstance(a, dict) or not a.get("name"):
             continue
         name = str(a["name"])
@@ -1069,9 +1315,6 @@ def select_smart_refresh_accounts(
 
         cap = cap_accts.get(name) if isinstance(cap_accts.get(name), dict) else {}
         err_code = str(cap.get("quota_error_code") or "")
-        if err_code in ("TOS_VIOLATION", "VALIDATION_REQUIRED", "UNSUPPORTED_LOCATION", "INVALID_GRANT", "SUBSCRIPTION_REQUIRED") or cap.get("account_ineligible"):
-            continue
-
         st_rec = st_accts.get(name) if isinstance(st_accts.get(name), dict) else {}
         st_state = str(st_rec.get("state") or "ok").lower()
         st_det = str(st_rec.get("detail") or "").lower()
@@ -1081,20 +1324,44 @@ def select_smart_refresh_accounts(
             k in st_det for k in ("invalid_grant", "refresh_token_invalidated", "token_revoked", "tos_violation", "dead", "do_not_enroll", "ineligible")
         ):
             continue
+        if err_code in ("TOS_VIOLATION", "VALIDATION_REQUIRED", "UNSUPPORTED_LOCATION", "SUBSCRIPTION_REQUIRED") or cap.get("account_ineligible"):
+            continue
+        # Only skip INVALID_GRANT if confirmed by Google OAuth refresh recently; never let a stale/false CLI "please sign in" permanently hide a healthy account!
+        q_upd = float(cap.get("quota_updated_at") or 0)
+        if err_code == "INVALID_GRANT" and bool(cap.get("oauth_refresh_dead")) and (now - q_upd) < 1800.0:
+            continue
 
-        if req_pro4 and cap:
-            sub_tier = str(cap.get("subscription_tier") or cap.get("tier") or "").strip().lower()
-            if sub_tier:
-                if any(x in sub_tier for x in ("standard", "free", "legacy")):
-                    continue
-                if "ultra" in sub_tier and not inc_ultra:
-                    continue
-            qs = cap.get("quota_summary")
-            if isinstance(qs, dict) and qs and not cap.get("quota_stale") and not all(isinstance(qs.get(k), (int, float)) for k in ("gemini_5h", "gemini_weekly", "claude_5h", "claude_weekly")):
+        qs = cap.get("quota_summary") if isinstance(cap.get("quota_summary"), dict) else {}
+        if cap and allowed_tiers:
+            c_tier_type = classify_account_tier(cap)
+            if (cap.get("subscription_tier") or cap.get("tier")) and c_tier_type not in allowed_tiers:
                 continue
 
-        targets.append(name)
-    return targets
+        is_blocked, rst_ts = _account_recovery_reset_ts(qs, pol) if qs else (False, 0.0)
+        is_stale_or_err = bool(cap.get("quota_stale") or err_code or not qs)
+        if (
+            skip_fresh_unreset_zero
+            and not is_stale_or_err
+            and is_blocked
+            and rst_ts > (now + 90.0)
+            and q_upd > 0
+            and (now - q_upd) < 240.0
+        ):
+            continue
+
+        # Priority: 0 = reset window already due/imminent, 1 = positive/healthy quota, 2 = stale/errored/unprobed, 3 = still-blocked waiting for future reset
+        if is_blocked and 0 < rst_ts <= (now + 90.0):
+            prio = 0
+        elif qs and not is_blocked and not is_stale_or_err:
+            prio = 1
+        elif is_stale_or_err:
+            prio = 2
+        else:
+            prio = 3
+        scored_targets.append((prio, q_upd, idx, name))
+
+    scored_targets.sort(key=lambda item: (item[0], item[1], item[2]))
+    return [item[3] for item in scored_targets]
 
 
 def rank_smart_candidates(
@@ -1109,9 +1376,7 @@ def rank_smart_candidates(
 ) -> dict[str, Any]:
     """Score & rank eligible Antigravity accounts, prioritizing fullest available quota across required lines."""
     auto_cfg = load_automation_config(root)
-    pol = dict(auto_cfg["router_policy"])
-    if isinstance(override_policy, dict):
-        pol.update(override_policy)
+    pol = _merge_router_policy(auto_cfg["router_policy"], override_policy)
     req_family = (family or str(pol.get("family") or "both")).strip().lower()
     if req_family not in ("any", "gemini", "claude", "both"):
         req_family = "both"
@@ -1195,8 +1460,8 @@ def rank_smart_candidates(
             wk_rst = qs.get("gemini_weekly_reset_at")
 
         # 2. Gentle tier preference only (never lets empty Ultra beat full Pro)
-        tier_low = tier.lower()
-        tier_bonus = 2.0 if ("ultra" in tier_low and pol.get("include_ultra")) else (1.0 if "pro" in tier_low else 0.0)
+        c_tier_type = ev.get("account_tier_type") or classify_account_tier(cap)
+        tier_bonus = 2.0 if c_tier_type == "ultra" else (1.0 if c_tier_type == "pro_paid" else 0.0)
 
         # 3. Optional mild weekly-reset-first tie-breaker (max +8 pts so 14% never beats 100%)
         urgency_bonus = 0.0
@@ -1214,6 +1479,8 @@ def rank_smart_candidates(
             "email": ev["email"],
             "custom_group": ev["custom_group"],
             "tier": tier,
+            "account_tier_type": c_tier_type,
+            "account_tier_label": ev.get("account_tier_label") or TIER_LABELS.get(c_tier_type, c_tier_type),
             "is_paid_pro_4lines": ev["is_paid_pro_4lines"],
             "score": total_score,
             "gemini_ok": g_ok,
@@ -1264,6 +1531,10 @@ def record_auto_switch_status(root: Path, patch: dict[str, Any]) -> dict[str, An
     ev = patch_copy.pop("append_event", None)
     now_i = int(time.time())
     cur.update(patch_copy)
+    _cur_em = str(cur.get("active_email") or "").strip().lower()
+    _lq = cur.get("live_quotas")
+    if isinstance(_lq, dict) and _lq.get("email") and _cur_em and str(_lq.get("email")).strip().lower() != _cur_em:
+        cur["live_quotas"] = {}
     cur["updated_at"] = now_i
     if isinstance(ev, dict):
         ev.setdefault("ts", now_i)
